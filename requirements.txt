@@ -1,0 +1,9 @@
+python-chess
+zstandard
+pandas
+numpy
+duckdb
+pyarrow
+matplotlib
+seaborn
+tqdm
