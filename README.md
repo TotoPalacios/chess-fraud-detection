@@ -41,8 +41,10 @@ Planned features include:
 | Centipawn Loss | Difference between the played move and the engine's best move. |
 | Move Time | Time spent making each move. |
 | Top-1 Match | Whether the player selected the engine's first choice. |
-| Evaluation Gap | Difference between the best and second-best engine moves. |
+| Top-2 Match | Whether the player selected the engine's second choice. |
+| Evaluation Gap | Difference in evaluation between the best and second-best engine moves. |
 | ACPL | Average Centipawn Loss across a game or player history. |
+| Suboptimal Engine Selection | Detection of second-best engine moves that result in significant evaluation losses. |
 
 ### 3. Risk Scoring & Analytics
 
