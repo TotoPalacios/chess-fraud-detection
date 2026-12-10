@@ -2,73 +2,244 @@
 
 **Work in Progress**
 
-Python-based data analytics project focused on detecting suspicious chess behavior through move accuracy, decision times and statistical anomalies.
+A Python-based chess analytics project that identifies unusual playing patterns through engine evaluations, move accuracy and decision-time behavior.
 
-The goal is to build a fair play detection system that identifies unusual playing patterns and assigns a risk score to each player, using an approach inspired by fraud prevention and risk analytics.
+The system compares player performance against statistical benchmarks and assigns a risk score to highlight profiles that may require further review.
 
 ## Project Overview
 
-The project will analyze chess games using Stockfish to evaluate player decisions and identify patterns that may indicate external engine assistance.
+The project analyzes Blitz and Rapid games using Stockfish to evaluate player decisions and measure behavioral patterns.
 
-Rather than relying on a single metric, the system will combine chess engine evaluations with behavioral analysis to build an explainable risk scoring model.
+It combines chess engine evaluations with statistical analysis to distinguish normal playing behavior from patterns that may indicate external engine assistance.
 
-## Planned Tech Stack
+The analysis is organized around three player groups:
 
-- **Python:** Data ingestion, processing and feature extraction.
-- **python-chess:** PGN parsing and chess position analysis.
-- **Stockfish:** Move evaluation and engine comparison.
-- **DuckDB:** Analytical queries and risk scoring.
-- **Parquet:** Efficient storage of processed game data.
-- **Power BI:** Interactive dashboard and risk monitoring.
+- **Legitimate:** Control players used to establish normal performance benchmarks.
+- **Suspects:** Active accounts selected for unusual rating or account-age patterns.
+- **Cheaters:** Accounts previously closed for Terms of Service violations.
 
-## Development Roadmap
+A high risk score indicates statistical anomalies, not proof of cheating.
 
-### 1. Data Collection & Processing
+## Tech Stack
 
-- Collect chess games from Lichess public databases and APIs.
-- Filter games by time control, player rating and game length.
-- Extract move timestamps when available.
-- Process PGN files without loading entire datasets into memory.
+| Technology | Purpose |
+|---|---|
+| Python | Data collection and processing |
+| python-chess | PGN parsing and chess position analysis |
+| Stockfish | Move evaluation and engine comparison |
+| Pandas | Data manipulation |
+| DuckDB | Analytical queries and risk scoring |
+| Parquet | Move-level data storage |
+| Plotly | Interactive dashboard |
+| HTML / CSS / JavaScript | Dashboard interface |
 
-### 2. Feature Engineering
+## Project Structure
 
-Use Stockfish to evaluate moves and extract relevant behavioral metrics.
+```text
+chess-fraud-detection/
+│
+├── data/
+│   ├── raw/                 # Downloaded PGN games
+│   ├── processed/           # Extracted features and rankings
+│   └── reference/           # Baseline statistics
+│
+├── reports/
+│   └── fraud_dashboard.html # Interactive dashboard
+│
+├── src/
+│   ├── 00_build_baseline.py
+│   ├── 01a_fetch_suspects.py
+│   ├── 01b_fetch_cheaters.py
+│   ├── 02_extract_features.py
+│   ├── 03_risk_scoring.py
+│   ├── 04_visualize_analysis.py
+│   ├── check_player.py
+│   ├── player_window.py
+│   └── run_pipeline.py
+│
+├── stockfish/               # Local Stockfish executable
+├── launch_lookup.bat
+├── requirements.txt
+└── README.md
+```
 
-Planned features include:
+## Pipeline
+
+The project is organized into six main stages.
+
+### 1. Baseline Construction
+
+`00_build_baseline.py`
+
+Collects legitimate Blitz and Rapid games from Lichess and evaluates them with Stockfish.
+
+- Targets 5,000 games per time control.
+- Filters players by rating and game eligibility.
+- Builds reference statistics by speed and rating bracket.
+- Saves the resulting benchmarks to `baseline_stats.json`.
+
+### 2. Suspect Collection
+
+`01a_fetch_suspects.py`
+
+Collects active accounts using profile and rating-history signals.
+
+Main filters include:
+
+- Recently created accounts with high ratings.
+- Significant rating increases over a short period.
+- Existing legitimate control accounts for comparison.
+
+### 3. Confirmed Cheater Collection
+
+`01b_fetch_cheaters.py`
+
+Collects accounts previously identified and closed for Terms of Service violations.
+
+These profiles provide a reference group for evaluating the scoring model.
+
+### 4. Feature Extraction
+
+`02_extract_features.py`
+
+Processes PGN games and evaluates player decisions using Stockfish.
+
+The extracted features include:
 
 | Feature | Description |
 |---|---|
-| Centipawn Loss | Difference between the played move and the engine's best move. |
+| Centipawn Loss | Evaluation difference between the best move and the played move. |
 | Move Time | Time spent making each move. |
-| Top-1 Match | Whether the player selected the engine's first choice. |
-| Top-2 Match | Whether the player selected the engine's second choice. |
-| Evaluation Gap | Difference in evaluation between the best and second-best engine moves. |
-| ACPL | Average Centipawn Loss across a game or player history. |
-| Suboptimal Engine Selection | Detection of second-best engine moves that result in significant evaluation losses. |
+| Top-1 Match | Whether the played move matches Stockfish's first choice. |
+| Critical Top-1 | Top-1 accuracy in selected critical positions. |
+| Average Move Time | Mean decision time across evaluated moves. |
+| Time CV | Coefficient of variation of move times. |
 
-### 3. Risk Scoring & Analytics
+The resulting move-level dataset is saved as `moves_dataset.parquet`.
 
-Use DuckDB to aggregate player-level metrics and build an explainable suspicion score (0-100).
+### 5. Risk Scoring
 
-Planned detection signals:
+`03_risk_scoring.py`
 
-- Unusually consistent move times in complex positions.
-- Sudden improvements in playing accuracy.
-- High engine top-move agreement in difficult positions.
-- Significant deviations from a player's historical performance.
+Uses DuckDB to aggregate player-level metrics and compare them against the baseline.
 
-### 4. Power BI Dashboard
+Players are evaluated by speed and rating bracket.
 
-Build an interactive dashboard focused on risk monitoring and decision-making.
+The scoring model combines:
 
-Planned views:
+- Accuracy deviations from baseline.
+- Top-1 engine agreement.
+- Consistency in move timing.
+- Engine agreement in critical positions.
 
-- **Executive Overview:** Games analyzed, flagged players and risk score distribution.
-- **Risk Analysis:** Accuracy patterns, behavioral anomalies and detection thresholds.
-- **Player Investigation:** Historical performance, move times and suspicious game patterns.
+Each eligible player receives a score between 0 and 100.
+
+**Risk tiers**
+
+| Risk Tier | Score |
+|---|---:|
+| HIGH_RISK | 75–100 |
+| MODERATE_SUSPICION | 45–74.9 |
+| NORMAL | 0–44.9 |
+
+A minimum of 25 evaluated moves is required for a player profile to receive a score.
+
+The outputs are:
+
+- `player_risk_ranking.csv`
+- `scored_moves.parquet`
+
+### 6. Interactive Dashboard
+
+`04_visualize_analysis.py`
+
+Generates `reports/fraud_dashboard.html` using Plotly.
+
+The dashboard includes:
+
+- Player risk distribution.
+- Accuracy and behavioral comparisons.
+- Move-time patterns.
+- Player-level investigation.
+- Interactive ranking with search, sorting and filters.
+
+Selecting a player highlights their data across the dashboard views.
+
+## Validation
+
+The scoring pipeline calculates two reference error indicators:
+
+- **False Positive Rate (FPR):** Percentage of `control_0` profiles receiving a non-normal risk tier.
+- **False Negative Rate (FNR):** Percentage of `cheater_1` profiles receiving a normal risk tier.
+
+Moderate suspicion and high risk are both counted as flagged profiles for the FPR calculation.
+
+These metrics are calculated on profiles that pass the minimum evaluated-move requirement. They should be interpreted in the context of the selected samples, not as estimates of real-world detection accuracy.
+
+## Installation
+
+Clone the repository:
+
+```bash
+git clone https://github.com/TotoPalacios/chess-fraud-detection.git
+cd chess-fraud-detection
+```
+
+Create and activate a virtual environment:
+
+```bash
+python -m venv .venv
+```
+
+Windows PowerShell:
+
+```powershell
+.venv\Scripts\Activate.ps1
+```
+
+Install dependencies:
+
+```bash
+pip install -r requirements.txt
+```
+
+Download the Stockfish executable and place it at:
+
+```text
+stockfish/stockfish.exe
+```
+
+The project also requires its input PGN datasets. The baseline script can collect reference games, while the suspect and cheater collection scripts retrieve their respective samples.
+
+## Usage
+
+Run the complete pipeline:
+
+```bash
+python src/run_pipeline.py
+```
+
+The pipeline executes each stage in order and stops if a script fails.
+
+To open the dashboard, open:
+
+```text
+reports/fraud_dashboard.html
+```
+
+The dashboard can also be hosted through GitHub Pages.
+
+## Limitations
+
+- Risk scores identify statistical anomalies, not confirmed cheating.
+- Player samples are limited and depend on available game data.
+- Playing strength, time control and rating differences can affect engine agreement.
+- Move-time analysis depends on the availability and quality of clock data.
+- The scoring thresholds and baseline benchmarks may require further calibration.
+- False positive and false negative rates depend on the selected reference groups.
 
 ## Current Status
 
-<escape>🚧</escape> Work in progress. Initial development will focus on data collection, PGN processing and Stockfish integration.
+The main data collection, feature extraction, scoring and visualization stages are implemented.
 
-The project will initially use a limited sample of games to validate the methodology before scaling up.
+The project is currently focused on improving the scoring methodology, validating results and refining the interactive dashboard.
