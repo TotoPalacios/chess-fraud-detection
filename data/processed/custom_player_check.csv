@@ -1,0 +1,6 @@
+player,speed,max_elo,games_analyzed,moves_analyzed,avg_cp_loss,baseline_cp_loss,top1_pct,baseline_top1_pct,critical_top1_pct,avg_move_time,time_cv,fraud_risk_score,risk_tier
+ericrosen,blitz,2551,15,557,52.8,47.22,44.88,45.11,46.41,3.48,1.32,1.0,NORMAL
+ericrosen,blitz,2551,15,557,54.31,47.22,46.14,45.11,46.15,3.48,1.32,3.0,NORMAL
+ericrosen,blitz,2551,15,557,53.66,47.22,43.99,45.11,44.08,3.48,1.32,0.0,NORMAL
+ericrosen,blitz,2551,15,557,54.6,47.22,45.6,45.11,45.89,3.48,1.32,1.7,NORMAL
+ericrosen,blitz,2551,15,557,51.0,47.22,45.42,45.11,46.0,3.48,1.32,1.4,NORMAL

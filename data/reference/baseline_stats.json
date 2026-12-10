@@ -1,0 +1,103 @@
+{
+  "node_limit": 12000,
+  "min_elo": 1501,
+  "total_games": 10000,
+  "benchmarks": {
+    "control_0": {
+      "blitz": {
+        "1600_1899": {
+          "sample_moves": 162885,
+          "cp_loss_mean": 75.708,
+          "cp_loss_std": 164.567,
+          "top1_mean": 0.3893,
+          "top1_std": 0.4876,
+          "move_time_mean": 4.547,
+          "move_time_std": 5.774
+        },
+        "1900_2199": {
+          "sample_moves": 101632,
+          "cp_loss_mean": 61.604,
+          "cp_loss_std": 144.91,
+          "top1_mean": 0.4238,
+          "top1_std": 0.4942,
+          "move_time_mean": 4.333,
+          "move_time_std": 5.874
+        },
+        "2200_plus": {
+          "sample_moves": 18700,
+          "cp_loss_mean": 47.218,
+          "cp_loss_std": 119.792,
+          "top1_mean": 0.4511,
+          "top1_std": 0.4976,
+          "move_time_mean": 3.682,
+          "move_time_std": 5.476
+        },
+        "under_1600": {
+          "sample_moves": 38050,
+          "cp_loss_mean": 89.069,
+          "cp_loss_std": 184.528,
+          "top1_mean": 0.3717,
+          "top1_std": 0.4833,
+          "move_time_mean": 4.696,
+          "move_time_std": 5.677
+        },
+        "global": {
+          "sample_moves": 321267,
+          "cp_loss_mean": 71.171,
+          "cp_loss_std": 159.225,
+          "top1_mean": 0.4017,
+          "top1_std": 0.4902,
+          "move_time_mean": 4.447,
+          "move_time_std": 5.782
+        }
+      },
+      "rapid": {
+        "1600_1899": {
+          "sample_moves": 135496,
+          "cp_loss_mean": 72.374,
+          "cp_loss_std": 159.422,
+          "top1_mean": 0.4054,
+          "top1_std": 0.491,
+          "move_time_mean": 8.399,
+          "move_time_std": 11.884
+        },
+        "1900_2199": {
+          "sample_moves": 69999,
+          "cp_loss_mean": 57.743,
+          "cp_loss_std": 136.85,
+          "top1_mean": 0.434,
+          "top1_std": 0.4956,
+          "move_time_mean": 7.953,
+          "move_time_std": 12.132
+        },
+        "2200_plus": {
+          "sample_moves": 89893,
+          "cp_loss_mean": 38.283,
+          "cp_loss_std": 109.3,
+          "top1_mean": 0.4939,
+          "top1_std": 0.5,
+          "move_time_mean": 9.693,
+          "move_time_std": 16.587
+        },
+        "under_1600": {
+          "sample_moves": 32917,
+          "cp_loss_mean": 84.458,
+          "cp_loss_std": 177.009,
+          "top1_mean": 0.3834,
+          "top1_std": 0.4862,
+          "move_time_mean": 8.467,
+          "move_time_std": 12.756
+        },
+        "global": {
+          "sample_moves": 328305,
+          "cp_loss_mean": 61.132,
+          "cp_loss_std": 145.419,
+          "top1_mean": 0.4336,
+          "top1_std": 0.4956,
+          "move_time_mean": 8.665,
+          "move_time_std": 13.481
+        }
+      }
+    }
+  }
+}

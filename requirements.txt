@@ -1,9 +1,9 @@
-python-chess
-zstandard
+chess
 pandas
 numpy
 duckdb
 pyarrow
 matplotlib
-seaborn
+plotly
+requests
 tqdm
