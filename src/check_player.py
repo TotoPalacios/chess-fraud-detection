@@ -8,6 +8,7 @@ import chess
 import chess.pgn
 import chess.engine
 import duckdb
+import numpy as np
 import pandas as pd
 
 ENGINE_PATH = r"stockfish\stockfish.exe"
@@ -16,6 +17,10 @@ OUT_CUSTOM_CSV = "data/processed/custom_player_check.csv"
 
 CLK_REGEX = re.compile(r"\[%clk\s+(\d+):(\d+):(\d+(?:\.\d+)?)\]")
 NODE_LIMIT = 12000
+MIN_HISTORY_GAMES = 12
+MIN_RECENT_GAMES = 6
+DEFAULT_RECENT_WINDOW = 10
+
 HEADERS = {
     "User-Agent": "ChessFairPlayResearch/1.0 (https://github.com/TotoPalacios/chess-fraud-detection)"
 }
@@ -80,10 +85,13 @@ def extract_player_moves(pgn_text: str, username: str, max_games: int, engine: c
         else:
             continue
 
+        # Lichess API returns games from newest (api_order=0) to oldest
+        api_order = games_processed
         games_processed += 1
         game_id = game.headers.get("Site", "").split("/")[-1]
         time_control = game.headers.get("TimeControl", "")
         date_played = game.headers.get("UTCDate", "")
+        utc_time = game.headers.get("UTCTime", "")
 
         board = game.board()
         prev_clock = None
@@ -117,7 +125,9 @@ def extract_player_moves(pgn_text: str, username: str, max_games: int, engine: c
 
                     record = {
                         "game_id": game_id,
+                        "api_order": api_order,
                         "date": date_played,
+                        "utc_time": utc_time,
                         "time_control": time_control,
                         "player": target_user,
                         "group": "custom_check",
@@ -174,12 +184,256 @@ def load_baseline_df(json_path: str) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def score_custom_moves(moves_df: pd.DataFrame, baseline_df: pd.DataFrame) -> pd.DataFrame:
+def _compute_cs_score(
+    avg_cp_loss: float,
+    top1_pct: float,
+    critical_top1_pct: float | None,
+    time_cv: float | None,
+    moves_analyzed: int,
+    exp_cp_loss: float,
+    exp_cp_loss_std: float,
+    exp_top1: float,
+    exp_top1_std: float,
+) -> tuple[float, float, float, float]:
+    """compute cross-sectional peer comparison score and components."""
+    n_eff = max(int(moves_analyzed), 1)
+    se_cp = exp_cp_loss_std / np.sqrt(n_eff) if exp_cp_loss_std > 0 else 1.0
+    se_top1 = exp_top1_std / np.sqrt(n_eff) if exp_top1_std > 0 else 0.05
+
+    z_accuracy_cp = round((exp_cp_loss - avg_cp_loss) / se_cp, 2)
+    z_top1_match = round(((top1_pct / 100.0) - exp_top1) / se_top1, 2)
+    cv_val = 1.15 if time_cv is None or np.isnan(time_cv) else float(time_cv)
+    robotic_pacing = round(max(0.0, (1.15 - cv_val) * 10.0), 2)
+
+    crit_val = top1_pct if critical_top1_pct is None or np.isnan(critical_top1_pct) else float(critical_top1_pct)
+    raw_cs = (
+        (max(0.0, z_accuracy_cp) * 4.5)
+        + (max(0.0, z_top1_match) * 4.5)
+        + (robotic_pacing * 4.0)
+        + (max(0.0, crit_val - (exp_top1 * 100.0)) * 0.8)
+    )
+    cs_score = round(float(np.clip(raw_cs, 0.0, 100.0)), 1)
+    return cs_score, z_accuracy_cp, z_top1_match, robotic_pacing
+
+
+def _robust_scale(series: pd.Series, floor: float) -> tuple[float, float]:
+    """compute median and consistency-adjusted MAD with a minimum noise floor."""
+    clean = pd.to_numeric(series, errors="coerce").dropna()
+    if clean.empty:
+        return np.nan, floor
+    med = float(clean.median())
+    mad = float((clean - med).abs().median())
+    sigma_hat = max(1.4826 * mad, floor)
+    return med, sigma_hat
+
+
+def _evaluate_self_baseline(
+    games_df: pd.DataFrame,
+    recent_window: int = DEFAULT_RECENT_WINDOW,
+    min_history_games: int = MIN_HISTORY_GAMES,
+    min_recent_games: int = MIN_RECENT_GAMES,
+) -> dict:
+    """compare recent game window against strictly prior games using Median/MAD + multi-signal gate."""
+    total_games = len(games_df)
+    min_total_required = min_history_games + min_recent_games
+
+    if total_games < min_total_required:
+        return {
+            "temporal_status": "INSUFFICIENT_HISTORY",
+            "historical_games": total_games,
+            "recent_games": 0,
+            "historical_cp_loss": np.nan,
+            "recent_cp_loss": np.nan,
+            "historical_top1_pct": np.nan,
+            "recent_top1_pct": np.nan,
+            "historical_critical_top1_pct": np.nan,
+            "recent_critical_top1_pct": np.nan,
+            "historical_avg_move_time": np.nan,
+            "recent_avg_move_time": np.nan,
+            "historical_time_cv": np.nan,
+            "recent_time_cv": np.nan,
+            "historical_robotic_pacing": np.nan,
+            "recent_robotic_pacing": np.nan,
+            "cp_loss_improvement": np.nan,
+            "top1_improvement": np.nan,
+            "critical_top1_improvement": np.nan,
+            "time_cv_shift": np.nan,
+            "temporal_anomaly_score": np.nan,
+            "behavior_change_flag": False,
+            "recent_cs_score": np.nan,
+        }
+
+    # Cap recent window at 1/3 of available games so historical baseline stays >= 2x recent window
+    w_recent = min(recent_window, max(min_recent_games, total_games // 3))
+    hist_df = games_df.iloc[: total_games - w_recent]
+    rec_df = games_df.iloc[total_games - w_recent :]
+
+    n_hist = len(hist_df)
+    n_rec = len(rec_df)
+    eff_n = np.sqrt(min(n_rec, 10))
+
+    # Move-weighted averages per period for clean, interpretable reporting
+    def _period_summary(sub: pd.DataFrame) -> dict:
+        w = sub["game_moves"].clip(lower=1)
+        avg_cp = float(np.average(sub["game_cp_loss"], weights=w))
+        top1 = float(np.average(sub["game_top1_pct"], weights=w))
+        avg_t = float(np.average(sub["game_avg_move_time"], weights=w))
+
+        crit_sub = sub.dropna(subset=["game_critical_top1_pct", "game_critical_moves"])
+        if not crit_sub.empty and crit_sub["game_critical_moves"].sum() > 0:
+            crit_top1 = float(np.average(crit_sub["game_critical_top1_pct"], weights=crit_sub["game_critical_moves"]))
+        else:
+            crit_top1 = np.nan
+
+        cv_sub = sub.dropna(subset=["game_time_cv"])
+        if not cv_sub.empty:
+            t_cv = float(np.average(cv_sub["game_time_cv"], weights=cv_sub["game_moves"].clip(lower=1)))
+            rob = round(max(0.0, (1.15 - t_cv) * 10.0), 2)
+        else:
+            t_cv = np.nan
+            rob = 0.0
+
+        return {
+            "avg_cp_loss": round(avg_cp, 2),
+            "top1_pct": round(top1, 2),
+            "critical_top1_pct": round(crit_top1, 2) if not np.isnan(crit_top1) else np.nan,
+            "avg_move_time": round(avg_t, 2),
+            "time_cv": round(t_cv, 3) if not np.isnan(t_cv) else np.nan,
+            "robotic_pacing": rob,
+            "moves_analyzed": int(sub["game_moves"].sum()),
+            "exp_cp_loss": float(np.average(sub["exp_cp_loss"], weights=w)),
+            "exp_cp_loss_std": float(np.average(sub["exp_cp_loss_std"], weights=w)),
+            "exp_top1": float(np.average(sub["exp_top1"], weights=w)),
+            "exp_top1_std": float(np.average(sub["exp_top1_std"], weights=w)),
+        }
+
+    h_sum = _period_summary(hist_df)
+    r_sum = _period_summary(rec_df)
+
+    # Game-level Median & MAD on strictly prior games
+    med_cp, sig_cp = _robust_scale(hist_df["game_cp_loss"], floor=4.0)
+    med_top1, sig_top1 = _robust_scale(hist_df["game_top1_pct"], floor=4.0)
+    med_crit, sig_crit = _robust_scale(hist_df["game_critical_top1_pct"], floor=5.0)
+    med_time, sig_time = _robust_scale(hist_df["game_avg_move_time"], floor=0.8)
+    med_cv, sig_cv = _robust_scale(hist_df["game_time_cv"], floor=0.08)
+
+    z_cp = (med_cp - r_sum["avg_cp_loss"]) / (sig_cp / eff_n)
+    z_top1 = (r_sum["top1_pct"] - med_top1) / (sig_top1 / eff_n)
+
+    if (
+        not np.isnan(med_crit)
+        and not np.isnan(r_sum["critical_top1_pct"])
+        and hist_df["game_critical_top1_pct"].notna().sum() >= 4
+        and rec_df["game_critical_top1_pct"].notna().sum() >= 2
+    ):
+        z_crit = (r_sum["critical_top1_pct"] - med_crit) / (sig_crit / eff_n)
+    else:
+        z_crit = 0.0
+
+    if not np.isnan(med_cv) and not np.isnan(r_sum["time_cv"]):
+        z_cv = (med_cv - r_sum["time_cv"]) / (sig_cv / eff_n)
+    else:
+        z_cv = 0.0
+
+    z_time = abs(r_sum["avg_move_time"] - med_time) / (sig_time / eff_n)
+
+    # Independent behavioral pillars (threshold Z >= 2.0)
+    precision_pillar_z = max(z_cp, z_top1)
+    critical_pillar_z = z_crit
+    clock_pillar_z = max(z_cv, 0.7 * z_time)
+
+    active_pillars = int(precision_pillar_z >= 2.0) + int(critical_pillar_z >= 2.0) + int(clock_pillar_z >= 2.0)
+    if active_pillars <= 1:
+        concordance_mult = 0.35
+    elif active_pillars == 2:
+        concordance_mult = 0.80
+    else:
+        concordance_mult = 1.00
+
+    # Sample-size reliability shrinkage
+    sample_weight = min(1.0, n_hist / 25.0) * min(1.0, n_rec / 10.0)
+
+    # Deadband of 1.0 sigma filters out ordinary day-to-day improvement
+    raw_temporal = (
+        12.0 * max(0.0, z_cp - 1.0)
+        + 12.0 * max(0.0, z_top1 - 1.0)
+        + 10.0 * max(0.0, z_crit - 1.0)
+        + 14.0 * max(0.0, z_cv - 1.0)
+        + 6.0 * max(0.0, z_time - 1.2)
+    )
+    temporal_score = round(float(np.clip(raw_temporal * concordance_mult * sample_weight, 0.0, 100.0)), 1)
+
+    cp_imp = round(h_sum["avg_cp_loss"] - r_sum["avg_cp_loss"], 2)
+    top1_imp = round(r_sum["top1_pct"] - h_sum["top1_pct"], 2)
+    crit_imp = (
+        round(r_sum["critical_top1_pct"] - h_sum["critical_top1_pct"], 2)
+        if not np.isnan(r_sum["critical_top1_pct"]) and not np.isnan(h_sum["critical_top1_pct"])
+        else np.nan
+    )
+    cv_shift = (
+        round(h_sum["time_cv"] - r_sum["time_cv"], 3)
+        if not np.isnan(h_sum["time_cv"]) and not np.isnan(r_sum["time_cv"])
+        else np.nan
+    )
+
+    practical_accuracy_jump = (cp_imp >= 8.0) or (top1_imp >= 6.0)
+    behavior_change_flag = bool(
+        temporal_score >= 55.0
+        and active_pillars >= 2
+        and precision_pillar_z >= 2.0
+        and practical_accuracy_jump
+    )
+
+    recent_cs_score, _, _, _ = _compute_cs_score(
+        avg_cp_loss=r_sum["avg_cp_loss"],
+        top1_pct=r_sum["top1_pct"],
+        critical_top1_pct=r_sum["critical_top1_pct"],
+        time_cv=r_sum["time_cv"],
+        moves_analyzed=r_sum["moves_analyzed"],
+        exp_cp_loss=r_sum["exp_cp_loss"],
+        exp_cp_loss_std=r_sum["exp_cp_loss_std"],
+        exp_top1=r_sum["exp_top1"],
+        exp_top1_std=r_sum["exp_top1_std"],
+    )
+
+    return {
+        "temporal_status": "SUFFICIENT_HISTORY",
+        "historical_games": n_hist,
+        "recent_games": n_rec,
+        "historical_cp_loss": h_sum["avg_cp_loss"],
+        "recent_cp_loss": r_sum["avg_cp_loss"],
+        "historical_top1_pct": h_sum["top1_pct"],
+        "recent_top1_pct": r_sum["top1_pct"],
+        "historical_critical_top1_pct": h_sum["critical_top1_pct"],
+        "recent_critical_top1_pct": r_sum["critical_top1_pct"],
+        "historical_avg_move_time": h_sum["avg_move_time"],
+        "recent_avg_move_time": r_sum["avg_move_time"],
+        "historical_time_cv": h_sum["time_cv"],
+        "recent_time_cv": r_sum["time_cv"],
+        "historical_robotic_pacing": h_sum["robotic_pacing"],
+        "recent_robotic_pacing": r_sum["robotic_pacing"],
+        "cp_loss_improvement": cp_imp,
+        "top1_improvement": top1_imp,
+        "critical_top1_improvement": crit_imp,
+        "time_cv_shift": cv_shift,
+        "temporal_anomaly_score": temporal_score,
+        "behavior_change_flag": behavior_change_flag,
+        "recent_cs_score": recent_cs_score,
+    }
+
+
+def score_custom_moves(
+    moves_df: pd.DataFrame,
+    baseline_df: pd.DataFrame,
+    recent_window: int = DEFAULT_RECENT_WINDOW,
+    min_history_games: int = MIN_HISTORY_GAMES,
+) -> pd.DataFrame:
     con = duckdb.connect(database=":memory:")
     con.register("moves_df", moves_df)
     con.register("baseline_ref", baseline_df)
 
-    query = """
+    # Single DuckDB pass: enrich against baseline_stats.json and summarize per game in chronological order
+    game_level_query = """
     WITH enriched AS (
         SELECT
             m.*,
@@ -207,80 +461,189 @@ def score_custom_moves(moves_df: pd.DataFrame, baseline_df: pd.DataFrame) -> pd.
             ON e.speed = r_exact.speed AND e.elo_bracket = r_exact.elo_bracket
         LEFT JOIN baseline_ref r_glob
             ON e.speed = r_glob.speed AND r_glob.elo_bracket = 'global'
-    ),
-    player_stats AS (
-        SELECT
-            player,
-            speed,
-            MAX(player_elo) AS max_elo,
-            COUNT(DISTINCT game_id) AS games_analyzed,
-            COUNT(*) AS moves_analyzed,
-            ROUND(AVG(cp_loss), 2) AS avg_cp_loss,
-            ROUND(AVG(ref_cp_loss_mean), 2) AS baseline_cp_loss,
-            ROUND(AVG(top1_match) * 100, 2) AS top1_pct,
-            ROUND(AVG(ref_top1_mean) * 100, 2) AS baseline_top1_pct,
-            ROUND(AVG(CASE WHEN ABS(best_cp) <= 150 AND move_number > 12 THEN top1_match END) * 100, 2) AS critical_top1_pct,
-            ROUND(AVG(move_time), 2) AS avg_move_time,
-            ROUND(STDDEV_SAMP(move_time) / NULLIF(AVG(move_time), 0), 3) AS time_cv,
-            AVG(ref_cp_loss_mean) AS exp_cp_loss,
-            AVG(ref_cp_loss_std) AS exp_cp_loss_std,
-            AVG(ref_top1_mean) AS exp_top1,
-            AVG(ref_top1_std) AS exp_top1_std
-        FROM joined
-        GROUP BY player, speed
-    ),
-    scored AS (
-        SELECT
-            *,
-            ROUND((exp_cp_loss - avg_cp_loss) / NULLIF(exp_cp_loss_std / SQRT(GREATEST(moves_analyzed, 1)), 0), 2) AS z_accuracy_cp,
-            ROUND(((top1_pct / 100.0) - exp_top1) / NULLIF(exp_top1_std / SQRT(GREATEST(moves_analyzed, 1)), 0), 2) AS z_top1_match,
-            ROUND(GREATEST(0, (1.15 - COALESCE(time_cv, 1.15)) * 10), 2) AS robotic_pacing_score
-        FROM player_stats
     )
     SELECT
         player,
         speed,
-        max_elo,
-        games_analyzed,
-        moves_analyzed,
-        avg_cp_loss,
-        baseline_cp_loss,
-        top1_pct,
-        baseline_top1_pct,
-        critical_top1_pct,
-        avg_move_time,
-        time_cv,
-        ROUND(LEAST(100.0, GREATEST(0.0,
-            (GREATEST(0, COALESCE(z_accuracy_cp, 0)) * 4.5) +
-            (GREATEST(0, COALESCE(z_top1_match, 0)) * 4.5) +
-            (robotic_pacing_score * 4.0) +
-            (GREATEST(0, COALESCE(critical_top1_pct, top1_pct) - (COALESCE(exp_top1, 0) * 100)) * 0.8)
-        )), 1) AS fraud_risk_score,
-        CASE
-            WHEN LEAST(100.0, GREATEST(0.0,
-                (GREATEST(0, COALESCE(z_accuracy_cp, 0)) * 4.5) +
-                (GREATEST(0, COALESCE(z_top1_match, 0)) * 4.5) +
-                (robotic_pacing_score * 4.0) +
-                (GREATEST(0, COALESCE(critical_top1_pct, top1_pct) - (COALESCE(exp_top1, 0) * 100)) * 0.8)
-            )) >= 75 THEN 'HIGH_RISK'
-            WHEN LEAST(100.0, GREATEST(0.0,
-                (GREATEST(0, COALESCE(z_accuracy_cp, 0)) * 4.5) +
-                (GREATEST(0, COALESCE(z_top1_match, 0)) * 4.5) +
-                (robotic_pacing_score * 4.0) +
-                (GREATEST(0, COALESCE(critical_top1_pct, top1_pct) - (COALESCE(exp_top1, 0) * 100)) * 0.8)
-            )) >= 45 THEN 'MODERATE_SUSPICION'
-            ELSE 'NORMAL'
-        END AS risk_tier
-    FROM scored
-    ORDER BY fraud_risk_score DESC;
+        game_id,
+        MIN(api_order) AS api_order,
+        MIN(date) AS date,
+        MAX(player_elo) AS game_elo,
+        COUNT(*) AS game_moves,
+        AVG(cp_loss) AS game_cp_loss,
+        AVG(top1_match) * 100.0 AS game_top1_pct,
+        COUNT(CASE WHEN ABS(best_cp) <= 150 AND move_number > 12 THEN 1 END) AS game_critical_moves,
+        AVG(CASE WHEN ABS(best_cp) <= 150 AND move_number > 12 THEN top1_match END) * 100.0 AS game_critical_top1_pct,
+        AVG(move_time) AS game_avg_move_time,
+        STDDEV_SAMP(move_time) / NULLIF(AVG(move_time), 0) AS game_time_cv,
+        AVG(ref_cp_loss_mean) AS exp_cp_loss,
+        AVG(ref_cp_loss_std) AS exp_cp_loss_std,
+        AVG(ref_top1_mean) AS exp_top1,
+        AVG(ref_top1_std) AS exp_top1_std
+    FROM joined
+    GROUP BY player, speed, game_id
+    ORDER BY player, speed, api_order DESC;
     """
-    return con.execute(query).df()
+    games_all_df = con.execute(game_level_query).df()
+
+    overall_query = """
+    WITH enriched AS (
+        SELECT
+            m.*,
+            CASE
+                WHEN TRY_CAST(SPLIT_PART(CAST(time_control AS VARCHAR), '+', 1) AS INTEGER) < 480 THEN 'blitz'
+                ELSE 'rapid'
+            END AS speed,
+            CASE
+                WHEN player_elo < 1600 THEN 'under_1600'
+                WHEN player_elo < 1900 THEN '1600_1899'
+                WHEN player_elo < 2200 THEN '1900_2199'
+                ELSE '2200_plus'
+            END AS elo_bracket
+        FROM moves_df m
+    ),
+    joined AS (
+        SELECT
+            e.*,
+            COALESCE(r_exact.ref_cp_loss_mean, r_glob.ref_cp_loss_mean) AS ref_cp_loss_mean,
+            COALESCE(r_exact.ref_cp_loss_std, r_glob.ref_cp_loss_std)   AS ref_cp_loss_std,
+            COALESCE(r_exact.ref_top1_mean, r_glob.ref_top1_mean)       AS ref_top1_mean,
+            COALESCE(r_exact.ref_top1_std, r_glob.ref_top1_std)         AS ref_top1_std
+        FROM enriched e
+        LEFT JOIN baseline_ref r_exact
+            ON e.speed = r_exact.speed AND e.elo_bracket = r_exact.elo_bracket
+        LEFT JOIN baseline_ref r_glob
+            ON e.speed = r_glob.speed AND r_glob.elo_bracket = 'global'
+    )
+    SELECT
+        player,
+        speed,
+        MAX(player_elo) AS max_elo,
+        COUNT(DISTINCT game_id) AS games_analyzed,
+        COUNT(*) AS moves_analyzed,
+        ROUND(AVG(cp_loss), 2) AS avg_cp_loss,
+        ROUND(AVG(ref_cp_loss_mean), 2) AS baseline_cp_loss,
+        ROUND(AVG(top1_match) * 100, 2) AS top1_pct,
+        ROUND(AVG(ref_top1_mean) * 100, 2) AS baseline_top1_pct,
+        ROUND(AVG(CASE WHEN ABS(best_cp) <= 150 AND move_number > 12 THEN top1_match END) * 100, 2) AS critical_top1_pct,
+        ROUND(AVG(move_time), 2) AS avg_move_time,
+        ROUND(STDDEV_SAMP(move_time) / NULLIF(AVG(move_time), 0), 3) AS time_cv,
+        AVG(ref_cp_loss_mean) AS exp_cp_loss,
+        AVG(ref_cp_loss_std) AS exp_cp_loss_std,
+        AVG(ref_top1_mean) AS exp_top1,
+        AVG(ref_top1_std) AS exp_top1_std
+    FROM joined
+    GROUP BY player, speed;
+    """
+    overall_df = con.execute(overall_query).df()
+    con.close()
+
+    output_rows = []
+    for row in overall_df.itertuples():
+        cs_score, z_acc, z_top1, rob_pacing = _compute_cs_score(
+            avg_cp_loss=float(row.avg_cp_loss),
+            top1_pct=float(row.top1_pct),
+            critical_top1_pct=None if pd.isna(row.critical_top1_pct) else float(row.critical_top1_pct),
+            time_cv=None if pd.isna(row.time_cv) else float(row.time_cv),
+            moves_analyzed=int(row.moves_analyzed),
+            exp_cp_loss=float(row.exp_cp_loss),
+            exp_cp_loss_std=float(row.exp_cp_loss_std),
+            exp_top1=float(row.exp_top1),
+            exp_top1_std=float(row.exp_top1_std),
+        )
+
+        # Strictly ordered oldest -> newest for this (player, speed)
+        sub_games = (
+            games_all_df[(games_all_df["player"] == row.player) & (games_all_df["speed"] == row.speed)]
+            .sort_values(by="api_order", ascending=False)
+            .reset_index(drop=True)
+        )
+        temp_metrics = _evaluate_self_baseline(
+            sub_games,
+            recent_window=recent_window,
+            min_history_games=min_history_games,
+            min_recent_games=MIN_RECENT_GAMES,
+        )
+
+        # Integrate cross-sectional and temporal dimensions without penalizing stable or small-sample players
+        if temp_metrics["temporal_status"] == "SUFFICIENT_HISTORY":
+            t_score = float(temp_metrics["temporal_anomaly_score"])
+            rec_cs = float(temp_metrics["recent_cs_score"])
+            if t_score >= 35.0:
+                effective_cs = (0.40 * cs_score) + (0.60 * rec_cs)
+            else:
+                effective_cs = cs_score
+
+            if temp_metrics["behavior_change_flag"]:
+                temporal_boost = 0.30 * t_score
+            elif t_score > 35.0:
+                temporal_boost = 0.12 * (t_score - 35.0)
+            else:
+                temporal_boost = 0.0
+
+            final_score = round(float(np.clip(effective_cs + temporal_boost, 0.0, 100.0)), 1)
+        else:
+            final_score = cs_score
+
+        if final_score >= 75.0:
+            risk_tier = "HIGH_RISK"
+        elif final_score >= 45.0:
+            risk_tier = "MODERATE_SUSPICION"
+        else:
+            risk_tier = "NORMAL"
+
+        output_rows.append({
+            "player": row.player,
+            "speed": row.speed,
+            "max_elo": int(row.max_elo),
+            "games_analyzed": int(row.games_analyzed),
+            "moves_analyzed": int(row.moves_analyzed),
+            "avg_cp_loss": row.avg_cp_loss,
+            "baseline_cp_loss": row.baseline_cp_loss,
+            "top1_pct": row.top1_pct,
+            "baseline_top1_pct": row.baseline_top1_pct,
+            "critical_top1_pct": row.critical_top1_pct,
+            "avg_move_time": row.avg_move_time,
+            "time_cv": row.time_cv,
+            "robotic_pacing_score": rob_pacing,
+            "temporal_status": temp_metrics["temporal_status"],
+            "historical_games": temp_metrics["historical_games"],
+            "recent_games": temp_metrics["recent_games"],
+            "historical_cp_loss": temp_metrics["historical_cp_loss"],
+            "recent_cp_loss": temp_metrics["recent_cp_loss"],
+            "historical_top1_pct": temp_metrics["historical_top1_pct"],
+            "recent_top1_pct": temp_metrics["recent_top1_pct"],
+            "historical_critical_top1_pct": temp_metrics["historical_critical_top1_pct"],
+            "recent_critical_top1_pct": temp_metrics["recent_critical_top1_pct"],
+            "historical_avg_move_time": temp_metrics["historical_avg_move_time"],
+            "recent_avg_move_time": temp_metrics["recent_avg_move_time"],
+            "historical_time_cv": temp_metrics["historical_time_cv"],
+            "recent_time_cv": temp_metrics["recent_time_cv"],
+            "historical_robotic_pacing": temp_metrics["historical_robotic_pacing"],
+            "recent_robotic_pacing": temp_metrics["recent_robotic_pacing"],
+            "cp_loss_improvement": temp_metrics["cp_loss_improvement"],
+            "top1_improvement": temp_metrics["top1_improvement"],
+            "critical_top1_improvement": temp_metrics["critical_top1_improvement"],
+            "time_cv_shift": temp_metrics["time_cv_shift"],
+            "temporal_anomaly_score": temp_metrics["temporal_anomaly_score"],
+            "behavior_change_flag": temp_metrics["behavior_change_flag"],
+            "cross_sectional_score": cs_score,
+            "fraud_risk_score": final_score,
+            "risk_tier": risk_tier,
+        })
+
+    result_df = pd.DataFrame(output_rows)
+    if not result_df.empty:
+        result_df = result_df.sort_values(by="fraud_risk_score", ascending=False).reset_index(drop=True)
+    return result_df
 
 
 def main():
     parser = argparse.ArgumentParser(description="Analyze a specific Lichess player over N recent games.")
     parser.add_argument("--user", required=True, help="Lichess username")
-    parser.add_argument("--games", type=int, default=20, help="Number of recent Blitz/Rapid games to analyze")
+    parser.add_argument("--games", type=int, default=60, help="Number of recent Blitz/Rapid games to download")
+    parser.add_argument("--recent-games", type=int, default=DEFAULT_RECENT_WINDOW, help="Target recent window size per speed")
+    parser.add_argument("--min-history", type=int, default=MIN_HISTORY_GAMES, help="Minimum prior games per speed for self-baseline")
     args = parser.parse_args()
 
     print(f"[*] Downloading up to {args.games} Blitz/Rapid games for '{args.user}'...")
@@ -302,7 +665,12 @@ def main():
 
     moves_df = pd.DataFrame(rows)
     baseline_df = load_baseline_df(BASELINE_JSON)
-    result_df = score_custom_moves(moves_df, baseline_df)
+    result_df = score_custom_moves(
+        moves_df,
+        baseline_df,
+        recent_window=args.recent_games,
+        min_history_games=args.min_history,
+    )
 
     # append/update separate log without touching the main pipeline outputs
     if os.path.exists(OUT_CUSTOM_CSV):
@@ -313,7 +681,14 @@ def main():
     combined.to_csv(OUT_CUSTOM_CSV, index=False)
 
     print(f"\n[OK] Evaluated {len(moves_df)} moves for '{args.user}':\n")
-    print(result_df.to_string(index=False))
+    display_cols = [
+        "player", "speed", "max_elo", "temporal_status", "historical_games", "recent_games",
+        "historical_cp_loss", "recent_cp_loss", "cp_loss_improvement",
+        "historical_top1_pct", "recent_top1_pct", "top1_improvement",
+        "historical_time_cv", "recent_time_cv", "temporal_anomaly_score",
+        "behavior_change_flag", "cross_sectional_score", "fraud_risk_score", "risk_tier",
+    ]
+    print(result_df[display_cols].to_string(index=False))
     print(f"\n[*] Saved result log to {OUT_CUSTOM_CSV}")
 
 

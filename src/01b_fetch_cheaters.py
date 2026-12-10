@@ -12,11 +12,32 @@ from collections import deque
 RAW_DIR = "data/raw"
 os.makedirs(RAW_DIR, exist_ok=True)
 
-HEADERS = {
-    "User-Agent": "ChessFairPlayResearch/1.0 (https://github.com/TotoPalacios/chess-fraud-detection)"
-}
 
-TARGET_CHEATERS = 25
+def load_lichess_token():
+    """Read LICHESS_TOKEN from environment or project-root .env file."""
+    token = os.getenv("LICHESS_TOKEN", "").strip()
+    if token:
+        return token
+    env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+    if os.path.exists(env_path):
+        with open(env_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("LICHESS_TOKEN="):
+                    return line.split("=", 1)[1].strip().strip('"').strip("'")
+    return ""
+
+
+LICHESS_TOKEN = load_lichess_token()
+
+SESSION = requests.Session()
+SESSION.headers.update({
+    "User-Agent": "ChessFairPlayResearch/1.0 (https://github.com/TotoPalacios/chess-fraud-detection)"
+})
+if LICHESS_TOKEN:
+    SESSION.headers["Authorization"] = f"Bearer {LICHESS_TOKEN}"
+
+TARGET_CHEATERS = 50
 GAMES_PER_USER = 30
 MAX_SEED_USERS = 40   # max accounts to crawl opponents from
 
@@ -61,6 +82,7 @@ def tqdm_spinner(iterable, desc=""):
         render("✔")
         pbar.close()
 
+
 # ------------------------------------------------------------------------------
 # 2. SEED COLLECTION (LOCAL PGNS & HEADERS)
 # ------------------------------------------------------------------------------
@@ -70,7 +92,6 @@ def get_seed_users():
     seeds = []
     seen = set()
 
-    # prioritize existing cheater_1 and suspect_0 files first
     sorted_files = sorted(
         pgn_files,
         key=lambda f: (0 if "cheater_1_" in f else 1 if "suspect_0_" in f else 2)
@@ -85,7 +106,6 @@ def get_seed_users():
                     seen.add(uname)
                     seeds.append(uname)
 
-    # also grab opponents from local PGN headers as extra seeds
     pattern = re.compile(r'^\[(White|Black)\s+"([^"]+)"\]', re.MULTILINE)
     for filepath in sorted_files:
         with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
@@ -102,7 +122,7 @@ def get_seed_users():
 # ------------------------------------------------------------------------------
 def fetch_recent_opponents(username, max_games=100):
     """Fetch opponent usernames from a player's last N games (lightweight NDJSON)."""
-    url = f"https://lichess.org/api/games/user/{username}"
+    url = f"https://lichess.org/api/games/user/{username.lower()}"
     params = {
         "max": max_games,
         "perfType": "blitz,rapid",
@@ -114,10 +134,10 @@ def fetch_recent_opponents(username, max_games=100):
     }
     opponents = set()
     try:
-        resp = requests.get(
+        resp = SESSION.get(
             url,
             params=params,
-            headers={"Accept": "application/x-ndjson", **HEADERS},
+            headers={"Accept": "application/x-ndjson"},
             timeout=20
         )
         if resp.status_code == 200:
@@ -130,6 +150,8 @@ def fetch_recent_opponents(username, max_games=100):
                     opp_name = user_info.get("name")
                     if opp_name and opp_name.lower() != username.lower():
                         opponents.add(opp_name)
+        elif resp.status_code == 429:
+            time.sleep(10)
     except (requests.RequestException, json.JSONDecodeError):
         pass
     return list(opponents)
@@ -139,16 +161,18 @@ def check_profiles_batch(usernames):
     """Return usernames from the batch that have tosViolation: true."""
     banned = []
     try:
-        resp = requests.post(
+        resp = SESSION.post(
             "https://lichess.org/api/users",
             data=",".join(usernames),
-            headers={"Accept": "application/json", **HEADERS},
+            headers={"Accept": "application/json"},
             timeout=20
         )
         if resp.status_code == 200:
             for p in resp.json():
                 if p.get("tosViolation") is True and not p.get("disabled"):
                     banned.append(p.get("username"))
+        elif resp.status_code == 429:
+            time.sleep(10)
     except requests.RequestException:
         pass
     return banned
@@ -165,7 +189,6 @@ def snowball_cheaters(seed_users):
     pending_batch = []
     cheaters = []
 
-    # include any cheater_1 already downloaded on disk
     for existing in glob.glob(os.path.join(RAW_DIR, "cheater_1_*.pgn")):
         uname = os.path.basename(existing)[len("cheater_1_"):-4]
         if uname and uname not in cheaters:
@@ -188,14 +211,13 @@ def snowball_cheaters(seed_users):
         crawled.add(current_user.lower())
 
         opponents = fetch_recent_opponents(current_user, max_games=100)
-        time.sleep(0.4)
+        time.sleep(0.5)
 
         for opp in opponents:
             if opp.lower() not in checked_profiles:
                 checked_profiles.add(opp.lower())
                 pending_batch.append(opp)
 
-        # every time we accumulate 300 unchecked users, query Lichess in one batch
         while len(pending_batch) >= 300 and len(cheaters) < TARGET_CHEATERS:
             batch = pending_batch[:300]
             pending_batch = pending_batch[300:]
@@ -205,12 +227,11 @@ def snowball_cheaters(seed_users):
             for uname in found:
                 if uname not in cheaters:
                     cheaters.append(uname)
-                    queue.appendleft(uname)  # prioritize crawling newly found cheaters' opponents
+                    queue.appendleft(uname)
                     tqdm.write(f"    [CHEATER_1] {uname} ({len(cheaters)}/{TARGET_CHEATERS})")
                     if len(cheaters) >= TARGET_CHEATERS:
                         break
 
-    # flush any remaining users in pending_batch
     if pending_batch and len(cheaters) < TARGET_CHEATERS:
         for i in range(0, len(pending_batch), 300):
             if len(cheaters) >= TARGET_CHEATERS:
@@ -230,13 +251,13 @@ def snowball_cheaters(seed_users):
 # ------------------------------------------------------------------------------
 # 5. PGN DOWNLOADER
 # ------------------------------------------------------------------------------
-def download_user_pgns(username):
+def download_user_pgns(username, max_retries=3):
     """Download recent Blitz/Rapid games with clock timestamps (%clk)."""
     filepath = os.path.join(RAW_DIR, f"cheater_1_{username}.pgn")
     if os.path.exists(filepath):
-        return
+        return True
 
-    url = f"https://lichess.org/api/games/user/{username}"
+    url = f"https://lichess.org/api/games/user/{username.lower()}"
     params = {
         "max": GAMES_PER_USER,
         "perfType": "blitz,rapid",
@@ -244,24 +265,38 @@ def download_user_pgns(username):
         "evals": "false",
         "opening": "true"
     }
-    try:
-        resp = requests.get(
-            url,
-            params=params,
-            headers={"Accept": "application/x-chess-pgn", **HEADERS},
-            timeout=30
-        )
-        if resp.status_code == 200 and resp.text.strip():
-            with open(filepath, "w", encoding="utf-8") as f:
-                f.write(resp.text)
-    except requests.RequestException:
-        pass
+    for attempt in range(max_retries):
+        try:
+            resp = SESSION.get(
+                url,
+                params=params,
+                headers={"Accept": "application/x-chess-pgn"},
+                timeout=30
+            )
+            if resp.status_code == 200 and resp.text.strip():
+                with open(filepath, "w", encoding="utf-8") as f:
+                    f.write(resp.text)
+                return True
+            if resp.status_code == 429:
+                wait_secs = 15 * (attempt + 1)
+                tqdm.write(f"    [429 Rate Limit] Sleeping {wait_secs}s on {username}...")
+                time.sleep(wait_secs)
+                continue
+            return False
+        except requests.RequestException:
+            if attempt < max_retries - 1:
+                time.sleep(3)
+                continue
+            return False
+    return False
 
 
 # ------------------------------------------------------------------------------
 # 6. MAIN PIPELINE
 # ------------------------------------------------------------------------------
 def main():
+    print("[+] LICHESS_TOKEN loaded from .env/env." if LICHESS_TOKEN else "[!] Warning: LICHESS_TOKEN not set.")
+
     seeds = get_seed_users()
     if not seeds:
         print("[!] No seed players found in data/raw/. Run 01a_fetch_suspects.py first.")
@@ -274,7 +309,7 @@ def main():
         print("[*] Downloading PGNs for cheater_1 group...")
         for u in tqdm_spinner(cheaters, desc="Downloading cheater_1"):
             download_user_pgns(u)
-            time.sleep(0.7)
+            time.sleep(1.2)
 
     print("\n[OK] Done. Ready to run src/02_extract_features.py")
 

@@ -1,37 +1,44 @@
 # Chess Fair Play Detection
 
-**Work in Progress**
+A Python-based chess analytics project that identifies unusual playing patterns through Stockfish evaluations, move accuracy, and decision-time behavior.
 
-A Python-based chess analytics project that identifies unusual playing patterns through engine evaluations, move accuracy and decision-time behavior.
+The system compares player performance against statistical benchmarks and assigns risk scores to highlight profiles that may require further review. It also includes an individual player analysis tool that compares recent behavior against the player's own historical performance.
 
-The system compares player performance against statistical benchmarks and assigns a risk score to highlight profiles that may require further review.
+A high risk score indicates statistical anomalies, not proof of cheating.
 
 ## Project Overview
 
-The project analyzes Blitz and Rapid games using Stockfish to evaluate player decisions and measure behavioral patterns.
+The project analyzes Blitz and Rapid games from Lichess using Stockfish to evaluate player decisions and measure behavioral patterns.
 
-It combines chess engine evaluations with statistical analysis to distinguish normal playing behavior from patterns that may indicate external engine assistance.
+It combines chess engine evaluations with statistical analysis to identify patterns that may be consistent with external engine assistance.
 
-The analysis is organized around three player groups:
+The analysis uses three player groups:
 
-- **Legitimate:** Control players used to establish normal performance benchmarks.
-- **Suspects:** Active accounts selected for unusual rating or account-age patterns.
-- **Cheaters:** Accounts previously closed for Terms of Service violations.
+- **Control (`control_0`):** Established accounts selected as a reference for normal playing behavior. These accounts are not independently verified as legitimate.
+- **Suspects (`suspect_0`):** Active accounts selected through exploratory profile and rating-history heuristics. They are candidates for analysis, not confirmed cheaters.
+- **Confirmed reference cheaters (`cheater_1`):** Accounts identified through Lichess profile data as having been closed for Terms of Service violations.
 
-A high risk score indicates statistical anomalies, not proof of cheating.
+The project uses two complementary approaches:
+
+- **Cross-sectional analysis:** Compares a player's behavior against population-level benchmarks.
+- **Self-baseline analysis:** Compares a player's recent behavior against their own previous games.
 
 ## Tech Stack
 
 | Technology | Purpose |
 |---|---|
-| Python | Data collection and processing |
-| python-chess | PGN parsing and chess position analysis |
+| Python | Data collection, processing, and analysis |
+| python-chess | PGN parsing and chess position handling |
 | Stockfish | Move evaluation and engine comparison |
 | Pandas | Data manipulation |
+| NumPy | Numerical calculations |
 | DuckDB | Analytical queries and risk scoring |
-| Parquet | Move-level data storage |
-| Plotly | Interactive dashboard and charts |
-| Tkinter | Player lookup graphical interface |
+| PyArrow | Parquet file support |
+| Matplotlib | Individual player charts |
+| Plotly | Interactive HTML dashboard |
+| Requests | Lichess API requests |
+| tqdm | Command-line progress indicators |
+| Tkinter | Individual player lookup interface |
 | HTML / CSS / JavaScript | Dashboard interface |
 
 ## Project Structure
@@ -39,16 +46,13 @@ A high risk score indicates statistical anomalies, not proof of cheating.
 ```text
 chess-fraud-detection/
 │
-├── assets/
-│   └── player_lookup_preview.png
-│
 ├── data/
-│   ├── raw/                 # Downloaded PGN games
-│   ├── processed/           # Extracted features and rankings
-│   └── reference/           # Baseline statistics
+│   ├── raw/                    # Downloaded PGN files
+│   ├── processed/              # Extracted features and rankings
+│   └── reference/              # Baseline PGNs and statistics
 │
 ├── reports/
-│   └── fraud_dashboard.html # Interactive dashboard
+│   └── fraud_dashboard.html    # Interactive dashboard
 │
 ├── src/
 │   ├── 00_build_baseline.py
@@ -61,146 +65,295 @@ chess-fraud-detection/
 │   ├── player_window.py
 │   └── run_pipeline.py
 │
-├── stockfish/               # Local Stockfish executable
-├── launch_lookup.bat        # Player lookup launcher
+├── stockfish/
+│   └── stockfish.exe
+│
+├── launch_lookup.bat
 ├── requirements.txt
 └── README.md
 ```
 
-## Pipeline
+## Data Pipeline
 
-The project is organized into six main stages.
+The main pipeline consists of five sequential scripts, preceded by a separate baseline construction step.
 
-### 1. Baseline Construction
+### 0. Baseline Construction
 
 `00_build_baseline.py`
 
-Collects legitimate Blitz and Rapid games from Lichess and evaluates them with Stockfish.
+Builds the statistical reference dataset used by the scoring system.
 
-- Targets 5,000 games per time control.
-- Filters players by rating and game eligibility.
-- Builds reference statistics by speed and rating bracket.
-- Saves the resulting benchmarks to `baseline_stats.json`.
+- Collects Blitz and Rapid games from Lichess tournaments and active players.
+- Targets 5,000 games per speed category.
+- Filters games for clock availability, player ratings, and eligible account titles.
+- Evaluates positions with Stockfish using a 12,000-node limit.
+- Calculates reference statistics by speed and Elo bracket, as well as global speed-level benchmarks.
 
-### 2. Suspect Collection
+The resulting statistics are stored in:
+
+- `data/reference/baseline_blitz_5k.pgn`
+- `data/reference/baseline_rapid_5k.pgn`
+- `data/reference/baseline_stats.json`
+
+The script avoids rebuilding an existing baseline unless `--force` is supplied.
+
+### 1. Suspect and Control Collection
 
 `01a_fetch_suspects.py`
 
-Collects active accounts using profile and rating-history signals.
+Collects active Lichess accounts and classifies them into suspect and control groups.
 
-Main filters include:
+**Suspect selection**
 
-- Recently created accounts with high ratings.
-- Significant rating increases over a short period.
-- Existing legitimate control accounts for comparison.
+Uses account and rating-history indicators, including:
 
-### 3. Confirmed Cheater Collection
+- Account age.
+- Highest recorded Elo.
+- Rating deviation and provisional status.
+- Number of games played.
+- Rating fluctuations over 30- and 90-day windows.
+
+Candidates receive heuristic points based on these indicators. Accounts reaching the selection threshold are saved as `suspect_0`.
+
+**Control selection**
+
+Selects established active accounts using criteria such as:
+
+- At least 25 total games.
+- Account age greater than 180 days.
+- Best Elo between 1,400 and 2,600.
+- Rating deviation below 100.
+- Non-provisional rating.
+
+The script targets 80 suspects and 100 controls.
+
+Selected players' recent Blitz and Rapid games are downloaded with clock annotations.
+
+**Output:**
+
+- `data/raw/suspect_0_{username}.pgn`
+- `data/raw/control_0_{username}.pgn`
+
+### 2. Confirmed Cheater Collection
 
 `01b_fetch_cheaters.py`
 
-Collects accounts previously identified and closed for Terms of Service violations.
+Collects reference accounts identified by Lichess profile data as having Terms of Service violations.
 
-These profiles provide a reference group for evaluating the scoring model.
+It uses a snowball collection approach:
 
-### 4. Feature Extraction
+1. Reads existing PGN files in `data/raw/` to build a list of seed players.
+2. Extracts opponents from their recent games.
+3. Queries Lichess profile data in batches.
+4. Identifies accounts with `tosViolation = true` that are not disabled.
+5. Adds newly identified accounts to the search queue.
+6. Repeats the process until the target of 50 accounts is reached or the available search queue is exhausted.
+
+The crawler examines up to 40 seed players and retrieves opponents from up to 100 recent games per seed. Profile requests are processed in batches of up to 300 users.
+
+Recent Blitz and Rapid games are then downloaded for each collected account.
+
+**Output:**
+
+- `data/raw/cheater_1_{username}.pgn`
+
+### 3. Feature Extraction
 
 `02_extract_features.py`
 
-Processes PGN games and evaluates player decisions using Stockfish.
+Processes the collected PGN files and evaluates individual player moves using Stockfish.
 
-The extracted features include:
+The script scans the raw data directory recursively, identifies each player's group from the file name, and processes up to 15 games per PGN file.
+
+The first 10 plies of each game are excluded to reduce the influence of opening theory.
+
+**Extracted features**
 
 | Feature | Description |
 |---|---|
-| Centipawn Loss | Evaluation difference between the best move and the played move. |
-| Move Time | Time spent making each move. |
-| Top-1 Match | Whether the played move matches Stockfish's first choice. |
-| Critical Top-1 | Top-1 accuracy in selected critical positions. |
-| Average Move Time | Mean decision time across evaluated moves. |
-| Time CV | Coefficient of variation of move times. |
+| Centipawn Loss | Difference between the best engine evaluation and the evaluation after the played move. |
+| Top-1 Match | Whether the played move matches Stockfish's first-choice move. |
+| Move Time | Time spent making the move, calculated from PGN clock annotations. |
+| Best CP | Engine evaluation of the position before the move. |
+| Player Elo | Rating of the player being analyzed. |
+| Opponent Elo | Rating of the opponent. |
+| Speed | Blitz or Rapid classification based on the time control. |
 
-The resulting move-level dataset is saved as `moves_dataset.parquet`.
+Stockfish uses a 12,000-node search limit.
 
-### 5. Risk Scoring
+The extraction process evaluates the played move after the move has been made when it does not match the engine's first choice. Moves matching the first choice are assigned zero centipawn loss directly.
+
+The resulting move-level dataset is saved as:
+
+- `data/processed/moves_dataset.parquet`
+
+### 4. Risk Scoring
 
 `03_risk_scoring.py`
 
-Uses DuckDB to aggregate player-level metrics and compare them against the baseline.
+Uses DuckDB to aggregate move-level data, compare player behavior against the baseline, and calculate a composite risk score.
 
-Players are evaluated by speed and rating bracket.
+Players are evaluated separately by speed and Elo bracket.
 
-The scoring model combines:
+**Feature aggregation**
 
-- Accuracy deviations from baseline.
+The script calculates:
+
+- Average centipawn loss.
+- Capped average centipawn loss.
 - Top-1 engine agreement.
-- Consistency in move timing.
-- Engine agreement in critical positions.
+- Top-1 agreement in selected critical positions.
+- Average move time.
+- Move-time coefficient of variation (`time_cv`).
 
-Each eligible player receives a score between 0 and 100.
+The analysis requires at least 25 evaluated moves per player and speed category.
+
+**Selective engine-use indicators**
+
+The script also aggregates statistics at game level and identifies each player's three strongest games according to centipawn loss and Top-1 agreement.
+
+These results are used to measure whether unusually strong engine agreement is concentrated in a small number of games rather than distributed consistently across the player's sample.
+
+**Statistical comparison**
+
+Player metrics are compared against the corresponding control baseline using standardized deviations (Z-scores).
+
+The scoring model considers four components:
+
+1. Overall accuracy deviations from the baseline.
+2. Engine agreement in the three strongest games.
+3. Accuracy in selected critical positions.
+4. Unusually consistent move timing, with greater weight when accuracy indicators are also elevated.
+
+The resulting `fraud_risk_score` ranges from 0 to 100.
 
 **Risk tiers**
 
 | Risk Tier | Score |
-|---|---:|
+|---|---|
+| HIGH_RISK | 75–100 |
+| MODERATE_SUSPICION | 50–74.9 |
+| NORMAL | 0–49.9 |
+
+These thresholds belong to the main batch scoring pipeline. The individual analysis tool uses a different moderate-suspicion threshold.
+
+**Outputs:**
+
+- `data/processed/scored_moves.parquet`
+- `data/processed/player_risk_ranking.csv`
+
+### 5. Interactive Dashboard
+
+`04_visualize_analysis.py`
+
+Generates an interactive HTML dashboard using Plotly, HTML, CSS, and JavaScript.
+
+The dashboard combines player-level rankings with move-level information to explore behavioral patterns and investigate individual profiles.
+
+**Main dashboard views**
+
+- **Engine Signature Detection:** Compares centipawn loss and move-time consistency to visualize unusual combinations of accuracy and pacing.
+- **Move-Time Distribution:** Compares the move-time distributions of control and confirmed reference-cheater groups, with separate Blitz and Rapid views.
+- **Fraud Risk Score:** Displays risk-score distributions by player group and speed category.
+- **Game Accuracy:** Compares average game-level engine agreement across groups.
+
+**Interactive features**
+
+- Searchable and sortable player ranking.
+- Filters by player group, speed, and risk tier.
+- Player-level inspection.
+- Synchronized highlighting across charts.
+- Optional username masking.
+
+The dashboard uses deterministic SHA-256-based identifiers for its default masked view. This is an obfuscation feature, not secure anonymization.
+
+**Output:**
+
+- `reports/fraud_dashboard.html`
+
+## Individual Player Analysis
+
+The project also includes a separate tool for investigating individual Lichess accounts without modifying the main pipeline datasets.
+
+### `check_player.py`
+
+Downloads a player's recent games, evaluates their moves with Stockfish, and calculates individual risk indicators.
+
+It combines two analysis methods.
+
+**Cross-sectional analysis**
+
+Compares the player's accuracy, engine agreement, critical-position performance, and move-time behavior against the population baseline in `baseline_stats.json`.
+
+**Self-baseline analysis**
+
+Compares the player's recent performance against their own previous games, separately for Blitz and Rapid.
+
+The temporal analysis:
+
+- Separates historical games from recent games.
+- Requires a minimum historical and recent sample.
+- Uses historical medians and scaled Median Absolute Deviation (MAD) to measure deviations.
+- Evaluates changes in accuracy, critical-position performance, and move timing.
+- Applies sample-size weighting and practical-change requirements.
+- Reports insufficient history rather than generating a temporal score from an inadequate sample.
+
+By default, the temporal analysis requires at least 12 historical games and 6 recent games within a speed category.
+
+When sufficient history is available, the final risk score can incorporate both the cross-sectional score and the temporal anomaly score.
+
+The individual analyzer uses these risk thresholds:
+
+| Risk Tier | Score |
+|---|---|
 | HIGH_RISK | 75–100 |
 | MODERATE_SUSPICION | 45–74.9 |
 | NORMAL | 0–44.9 |
 
-A minimum of 25 evaluated moves is required for a player profile to receive a score.
+**Output:**
 
-The outputs are:
+- `data/processed/custom_player_check.csv`
 
-- `player_risk_ranking.csv`
-- `scored_moves.parquet`
+This file is separate from the main pipeline outputs.
 
-### 6. Interactive Dashboard
+### `player_window.py`
 
-`04_visualize_analysis.py`
+Provides a Tkinter desktop interface for `check_player.py`.
 
-Generates `reports/fraud_dashboard.html` using Plotly.
+The application allows the user to:
 
-The dashboard includes:
+- Enter a Lichess username.
+- Select the number of games to analyze.
+- Run an individual analysis.
+- View the resulting risk indicators.
+- Open the main HTML dashboard.
+- Explore individual player charts.
 
-- Player risk distribution.
-- Accuracy and behavioral comparisons.
-- Move-time patterns.
-- Player-level investigation.
-- Interactive ranking with search, sorting and filters.
+**Available charts**
 
-Selecting a player highlights their data across the dashboard views.
+1. **Signature Quadrant:** Plots centipawn loss against move-time variation, with reference players from the main ranking.
+2. **Move-Time Distribution:** Displays the player's move-time histogram.
+3. **Accuracy vs Bracket:** Compares individual accuracy metrics against the corresponding Elo-bracket baseline.
+4. **Self-Baseline:** Compares historical and recent performance when sufficient personal game history is available.
 
-**Live Dashboard:** [Open Interactive Dashboard](https://totopalacios.github.io/chess-fraud-detection/reports/fraud_dashboard.html)
+The desktop application is an additional investigation tool, not a replacement for the batch pipeline or the HTML dashboard.
 
-## Player Lookup
+### `launch_lookup.bat`
 
-The project also includes a Windows launcher (`launch_lookup.bat`) for individual player analysis.
+Windows launcher for the individual player interface.
 
-![Player Lookup Preview](assets/player_lookup_preview.png)
-
-Users can:
-
-- Enter a Lichess username and select the number of games to analyze.
-- Fetch games and run local Stockfish evaluations.
-- Compare player metrics against baseline benchmarks.
-- View an individual risk score and performance summary.
-- Open the HTML dashboard or access player-specific diagnostic charts.
-
-The diagnostic window includes three views:
-
-- **Signature Quadrant:** Compares centipawn loss and move-time consistency.
-- **Move-Time:** Examines the distribution of decision times.
-- **Accuracy vs. Bracket:** Compares player accuracy against the corresponding rating benchmark.
+It runs `src/player_window.py` using the project's virtual environment when available, falling back to the system Python installation otherwise.
 
 ## Validation
 
-The scoring pipeline calculates two reference error indicators:
+The main scoring pipeline calculates reference error indicators using the selected control and confirmed reference-cheater groups.
 
-- **False Positive Rate (FPR):** Percentage of `control_0` profiles receiving a non-normal risk tier.
-- **False Negative Rate (FNR):** Percentage of `cheater_1` profiles receiving a normal risk tier.
+- **False Positive Rate (FPR):** Percentage of eligible `control_0` profiles flagged above the normal risk tier.
+- **False Negative Rate (FNR):** Percentage of eligible `cheater_1` profiles classified as normal.
 
 Moderate suspicion and high risk are both counted as flagged profiles for the FPR calculation.
 
-These metrics are calculated on profiles that pass the minimum evaluated-move requirement. They should be interpreted in the context of the selected samples, not as estimates of real-world detection accuracy.
+These indicators are calculated on profiles that meet the minimum evaluated-move requirement. They describe performance on the selected samples and should not be interpreted as estimates of real-world detection accuracy.
 
 ## Installation
 
@@ -211,22 +364,36 @@ git clone https://github.com/TotoPalacios/chess-fraud-detection.git
 cd chess-fraud-detection
 ```
 
-Create and activate a virtual environment:
+Create a virtual environment:
 
 ```bash
 python -m venv .venv
 ```
 
-Windows PowerShell:
+Activate it on Windows PowerShell:
 
 ```powershell
 .venv\Scripts\Activate.ps1
 ```
 
-Install dependencies:
+Install the Python dependencies:
 
 ```bash
 pip install -r requirements.txt
+```
+
+The requirements file includes:
+
+```text
+chess
+pandas
+numpy
+duckdb
+pyarrow
+matplotlib
+plotly
+requests
+tqdm
 ```
 
 Download the Stockfish executable and place it at:
@@ -235,55 +402,141 @@ Download the Stockfish executable and place it at:
 stockfish/stockfish.exe
 ```
 
-The project also requires its input PGN datasets. The baseline script can collect reference games, while the suspect and cheater collection scripts retrieve their respective samples.
+The project also requires access to the Lichess API for data collection and individual player analysis.
+
+## Configuration
+
+### Lichess API Token
+
+A token is optional for the public API requests used by the project.
+
+If configured, the scripts read `LICHESS_TOKEN` from the environment or from a `.env` file in the project root.
+
+Example:
+
+```env
+LICHESS_TOKEN=your_token_here
+```
+
+Keep `.env` private and do not commit API tokens to the repository.
+
+### Stockfish
+
+The scripts expect the Stockfish executable at:
+
+```text
+stockfish/stockfish.exe
+```
+
+The baseline and feature-extraction scripts use a 12,000-node search limit. Engine configuration includes 4 threads and a 256 MB hash allocation where configured.
 
 ## Usage
 
-### Full Pipeline
+### 1. Build the baseline
 
-Run the complete pipeline:
+Run this step before the main pipeline:
+
+```bash
+python src/00_build_baseline.py
+```
+
+To rebuild an existing baseline:
+
+```bash
+python src/00_build_baseline.py --force
+```
+
+### 2. Run the main pipeline
 
 ```bash
 python src/run_pipeline.py
 ```
 
-The pipeline executes each stage in order and stops if a script fails.
+The runner executes the following scripts sequentially:
 
-### Interactive Dashboard
+1. `01a_fetch_suspects.py`
+2. `01b_fetch_cheaters.py`
+3. `02_extract_features.py`
+4. `03_risk_scoring.py`
+5. `04_visualize_analysis.py`
 
-To open the dashboard locally, open:
+It uses the same Python interpreter that launched the runner and stops if a script fails.
+
+### 3. Run an individual player analysis
+
+Command-line usage:
+
+```bash
+python src/check_player.py --user USERNAME --games 60
+```
+
+The analyzer also supports temporal-analysis parameters such as:
+
+```bash
+python src/check_player.py --user USERNAME --games 60 --recent-games 10 --min-history 12
+```
+
+### 4. Open the desktop lookup interface
+
+On Windows, run:
+
+```bash
+launch_lookup.bat
+```
+
+Alternatively:
+
+```bash
+python src/player_window.py
+```
+
+### 5. View the dashboard
+
+Open:
 
 ```text
 reports/fraud_dashboard.html
 ```
 
-The dashboard is also available online through GitHub Pages:
+The generated HTML file can also be hosted through GitHub Pages.
 
-[Open Interactive Dashboard](https://totopalacios.github.io/chess-fraud-detection/reports/fraud_dashboard.html)
+## Main Outputs
 
-### Individual Player Analysis
-
-On Windows, run:
-
-```powershell
-.\launch_lookup.bat
-```
-
-Enter a Lichess username, select the number of games and click **Analyze**.
-
-The interface provides an individual player summary and access to diagnostic charts.
+| File | Description |
+|---|---|
+| `baseline_stats.json` | Population-level reference statistics |
+| `baseline_blitz_5k.pgn` | Cached Blitz baseline games |
+| `baseline_rapid_5k.pgn` | Cached Rapid baseline games |
+| `moves_dataset.parquet` | Extracted move-level features |
+| `scored_moves.parquet` | Move-level data enriched with baseline comparisons |
+| `player_risk_ranking.csv` | Main player risk ranking |
+| `custom_player_check.csv` | Individual player analysis results |
+| `fraud_dashboard.html` | Interactive dashboard |
 
 ## Limitations
 
 - Risk scores identify statistical anomalies, not confirmed cheating.
-- Player samples are limited and depend on available game data.
-- Playing strength, time control and rating differences can affect engine agreement.
-- Move-time analysis depends on the availability and quality of clock data.
-- The scoring thresholds and baseline benchmarks may require further calibration.
-- False positive and false negative rates depend on the selected reference groups.
+- Control accounts are selected through profile criteria and are not guaranteed to be free of engine assistance.
+- Suspect accounts are selected through exploratory heuristics and are not confirmed cheaters.
+- Lichess Terms of Service closures provide a reference label, but do not establish the exact behavior of every analyzed game.
+- Sample sizes and available game histories limit statistical reliability.
+- Playing strength, time control, rating differences, and game circumstances can affect engine agreement.
+- Move-time analysis depends on the availability and quality of PGN clock annotations.
+- Moves matching Stockfish's first choice are assigned zero centipawn loss directly, which can affect average loss calculations.
+- The main pipeline and individual analyzer use different scoring thresholds and implementations.
+- Baseline benchmarks and scoring thresholds may require further calibration.
+- The dashboard's engine-signature regions are heuristic visual references, not statistically validated decision boundaries.
 
-## Current Status
+## Project Status
 
-The main data collection, feature extraction, scoring and visualization stages are implemented.
+The project is complete and includes the full analysis workflow:
 
-The project is currently focused on improving the scoring methodology, validating results and refining the interactive dashboard.
+- Lichess data collection and player classification.
+- Statistical baseline construction.
+- Stockfish-based move feature extraction.
+- Cross-sectional risk scoring.
+- Interactive HTML dashboard.
+- Individual player analysis with temporal self-baseline detection.
+- Desktop interface for player investigation.
+
+**Disclaimer:** This project is an experimental statistical analysis tool for research and educational purposes. Its outputs should not be used as standalone evidence to accuse or classify individual players as cheaters.
