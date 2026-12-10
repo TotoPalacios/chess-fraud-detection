@@ -83,11 +83,10 @@ The main pipeline consists of five sequential scripts, preceded by a separate ba
 
 Builds the statistical reference dataset used by the scoring system.
 
-- Collects Blitz and Rapid games from Lichess tournaments and active players.
-- Targets 5,000 games per speed category.
-- Filters games for clock availability, player ratings, and eligible account titles.
+- Analyzes **10,000+ Blitz and Rapid games** collected from Lichess tournaments and active players.
+- Filters games based on clock availability, player ratings, and eligible account titles.
 - Evaluates positions with Stockfish using a 12,000-node limit.
-- Calculates reference statistics by speed and Elo bracket, as well as global speed-level benchmarks.
+- Calculates reference statistics by time control and Elo bracket, along with global benchmarks.
 
 The resulting statistics are stored in:
 
