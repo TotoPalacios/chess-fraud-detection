@@ -623,7 +623,7 @@ HTML_SHELL = """<!DOCTYPE html>
 <body>
 
 <div class="exec-kpi-bar">
-  <span class="exec-kpi-caption">Executive Summary — Evaluated Sample & Cohort Detection Rates (Click Card to Filter Ranking)</span>
+  <span class="exec-kpi-caption">Executive Summary - Evaluated Sample & Cohort Detection Rates (Click Card to Filter Ranking)</span>
   <button class="btn-mask active" id="maskToggleBtn" onclick="toggleMask()">PII Masking: ON (Anonymized)</button>
 </div>
 
