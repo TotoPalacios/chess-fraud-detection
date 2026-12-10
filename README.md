@@ -417,7 +417,7 @@ Example:
 LICHESS_TOKEN=your_token_here
 ```
 
-Keep `.env` private and do not commit API tokens to the repository.
+Keep `.env` private and do not commit API tokens to the repository!!!
 
 ### Stockfish
 
