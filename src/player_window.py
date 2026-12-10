@@ -41,7 +41,7 @@ class PlayerCheckerApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("Chess Fair-Play - Player Lookup")
-        self.root.geometry("580x455")
+        self.root.geometry("650x530")
         self.root.configure(bg=BG_COLOR)
 
         # store latest analyzed player data for chart inspection
@@ -61,10 +61,10 @@ class PlayerCheckerApp:
         main_frame = ttk.Frame(root, style="Dark.TFrame", padding=18)
         main_frame.pack(fill="both", expand=True)
 
-        ttk.Label(main_frame, text="Player Lookup - Fair-Play Check", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(main_frame, text="Player Lookup - Fair-Play & Self-Baseline Check", style="Title.TLabel").pack(anchor="w")
         ttk.Label(
             main_frame,
-            text="Fetch Lichess games, run local Stockfish evaluation, and compare against baseline benchmarks.",
+            text="Fetch Lichess games, run Stockfish evaluation, and compare against peer & personal historical baselines.",
             style="Sub.TLabel"
         ).pack(anchor="w", pady=(2, 14))
 
@@ -96,7 +96,7 @@ class PlayerCheckerApp:
         self.games_spin = tk.Spinbox(
             form_frame,
             from_=5,
-            to=40,
+            to=100,
             width=5,
             bg=CARD_COLOR,
             fg=TEXT_PRIMARY,
@@ -109,7 +109,7 @@ class PlayerCheckerApp:
         )
         self.games_spin.grid(row=0, column=3, padx=(0, 14), ipady=3)
         self.games_spin.delete(0, "end")
-        self.games_spin.insert(0, "15")
+        self.games_spin.insert(0, "30")
 
         self.run_btn = tk.Button(
             form_frame,
@@ -127,7 +127,7 @@ class PlayerCheckerApp:
         )
         self.run_btn.grid(row=0, column=4)
 
-        self.status_var = tk.StringVar(value="Ready to analyze.")
+        self.status_var = tk.StringVar(value="Ready to analyze (30+ games recommended for Self-Baseline).")
         tk.Label(main_frame, textvariable=self.status_var, bg=BG_COLOR, fg=ACCENT_INTERACTION, font=("Segoe UI", 9)).pack(
             anchor="w", pady=(0, 10)
         )
@@ -138,12 +138,12 @@ class PlayerCheckerApp:
 
         self.result_box = tk.Text(
             card_border,
-            height=11,
+            height=15,
             bg=CARD_COLOR,
             fg=TEXT_PRIMARY,
             insertbackground=ACCENT_INTERACTION,
             relief="flat",
-            font=("Consolas", 10),
+            font=("Consolas", 9),
             padx=12,
             pady=10,
             state="disabled"
@@ -199,11 +199,15 @@ class PlayerCheckerApp:
         self.result_box.delete("1.0", "end")
         for idx, block in enumerate(blocks):
             if idx > 0:
-                self.result_box.insert("end", "\n" + ("-" * 54) + "\n", "muted")
+                self.result_box.insert("end", "\n" + ("-" * 62) + "\n", "muted")
             self.result_box.insert("end", block["header"] + "\n", "accent")
-            self.result_box.insert("end", "Fraud Risk Score: ")
+            self.result_box.insert("end", "Combined Fraud Risk Score: ")
             self.result_box.insert("end", f"{block['score']}/100  -->  {block['tier']}\n", block["tier"])
             self.result_box.insert("end", block["metrics"] + "\n")
+            if block.get("temporal_header"):
+                self.result_box.insert("end", block["temporal_header"] + "\n", block.get("temporal_tag", "accent"))
+            if block.get("temporal_metrics"):
+                self.result_box.insert("end", block["temporal_metrics"] + "\n", block.get("temporal_body_tag", ""))
         self.result_box.config(state="disabled")
 
     def open_dashboard_html(self):
@@ -220,14 +224,13 @@ class PlayerCheckerApp:
             spine.set_color(BORDER_COLOR)
 
     def _build_quadrant_figure(self) -> Figure:
-        fig = Figure(figsize=(7.2, 4.4), dpi=100, facecolor=BG_COLOR)
+        fig = Figure(figsize=(7.6, 4.6), dpi=100, facecolor=BG_COLOR)
         ax = fig.add_subplot(111)
         self._style_axis(ax)
 
         cp_cut = 30.0
         cv_cut = 0.75
 
-        # load cohort reference points if available
         ref_df = None
         if os.path.exists(RANKING_CSV):
             try:
@@ -248,7 +251,6 @@ class PlayerCheckerApp:
             max_cp = max(max_cp, float(ref_df["avg_cp_loss"].max()) * 1.08)
             max_cv = max(max_cv, float(ref_df["time_cv"].dropna().max()) * 1.08)
 
-        # shade diagnostic quadrants
         ax.axvspan(0, cp_cut, ymin=0, ymax=cv_cut / max_cv, color=TIER_COLORS["HIGH_RISK"], alpha=0.14)
         ax.axvspan(0, cp_cut, ymin=cv_cut / max_cv, ymax=1.0, color=TIER_COLORS["MODERATE_SUSPICION"], alpha=0.10)
         ax.axvspan(cp_cut, max_cp, ymin=0, ymax=cv_cut / max_cv, color=ACCENT_INTERACTION, alpha=0.08)
@@ -257,13 +259,11 @@ class PlayerCheckerApp:
         ax.axvline(cp_cut, color=TEXT_SECONDARY, linestyle="--", linewidth=1.0, alpha=0.8)
         ax.axhline(cv_cut, color=TEXT_SECONDARY, linestyle="--", linewidth=1.0, alpha=0.8)
 
-        # quadrant labels
         ax.text(2, max_cv * 0.04, "ENGINE SIGNATURE ZONE", color=TIER_COLORS["HIGH_RISK"], fontsize=7.5, fontweight="bold")
         ax.text(2, max_cv * 0.93, "SELECTIVE ENGINE / DEEP CALC", color=TIER_COLORS["MODERATE_SUSPICION"], fontsize=7.5, fontweight="bold")
         ax.text(max_cp * 0.98, max_cv * 0.04, "MECHANICAL / IMPULSIVE", color=ACCENT_INTERACTION, fontsize=7.5, fontweight="bold", ha="right")
         ax.text(max_cp * 0.98, max_cv * 0.93, "ORGANIC HUMAN ZONE", color=TIER_COLORS["NORMAL"], fontsize=7.5, fontweight="bold", ha="right")
 
-        # plot reference cohort dots
         if ref_df is not None and not ref_df.empty and "cohort" in ref_df.columns:
             for cohort, label, col in [
                 ("control_0", "Legit", TIER_COLORS["NORMAL"]),
@@ -283,7 +283,6 @@ class PlayerCheckerApp:
                         label=label
                     )
 
-        # highlight queried player
         ax.scatter(
             [p_cp],
             [p_cv],
@@ -338,11 +337,10 @@ class PlayerCheckerApp:
             score_val = float(top_row.get("fraud_risk_score", 0.0))
             line_color = TIER_COLORS.get(tier_label, ACCENT_INTERACTION)
 
-        fig = Figure(figsize=(7.2, 4.4), dpi=100, facecolor=BG_COLOR)
+        fig = Figure(figsize=(7.6, 4.6), dpi=100, facecolor=BG_COLOR)
         ax = fig.add_subplot(111)
         self._style_axis(ax)
 
-        # compute percentage share across 1s bins from 0 to 35s
         times = self.last_moves_df["move_time"].dropna().clip(0, 35)
         bins = np.arange(0, 36, 1)
         counts, edges = np.histogram(times, bins=bins)
@@ -351,7 +349,6 @@ class PlayerCheckerApp:
 
         ax.plot(centers, pct, color=line_color, linewidth=2.0, label=f"{self.last_username} ({tier_label})")
         ax.fill_between(centers, pct, color=line_color, alpha=0.20)
-        ax.axvspan(5, 9, color=TIER_COLORS["HIGH_RISK"], alpha=0.10, label="Engine Lookup Window (5-9s)")
 
         if len(times) > 0:
             med = float(np.median(times))
@@ -380,7 +377,7 @@ class PlayerCheckerApp:
         return fig
 
     def _build_accuracy_figure(self) -> Figure:
-        fig = Figure(figsize=(7.2, 4.4), dpi=100, facecolor=BG_COLOR)
+        fig = Figure(figsize=(7.6, 4.6), dpi=100, facecolor=BG_COLOR)
         ax = fig.add_subplot(111)
         self._style_axis(ax)
 
@@ -391,7 +388,6 @@ class PlayerCheckerApp:
         tier_label = str(row.get("risk_tier", "NORMAL"))
         p_color = TIER_COLORS.get(tier_label, ACCENT_INTERACTION)
 
-        # compare player precision metrics against bracket baseline average
         metrics = ["Top-1 Match (%)", "Critical Top-1 (%)", "Avg CP Loss"]
         player_vals = [
             float(row.get("top1_pct", 0.0) or 0.0),
@@ -480,6 +476,111 @@ class PlayerCheckerApp:
         fig.tight_layout()
         return fig
 
+    def _build_temporal_figure(self) -> Figure:
+        fig = Figure(figsize=(7.6, 4.6), dpi=100, facecolor=BG_COLOR)
+        if self.last_result_df is None or self.last_result_df.empty:
+            return fig
+
+        # prefer a speed pool that has SUFFICIENT_HISTORY
+        suff = self.last_result_df[self.last_result_df["temporal_status"] == "SUFFICIENT_HISTORY"]
+        row = suff.iloc[0] if not suff.empty else self.last_result_df.iloc[0]
+        speed_lbl = str(row.get("speed", "")).upper()
+
+        if str(row.get("temporal_status")) != "SUFFICIENT_HISTORY":
+            ax = fig.add_subplot(111)
+            self._style_axis(ax)
+            ax.set_xticks([])
+            ax.set_yticks([])
+            min_req = cp.MIN_HISTORY_GAMES + cp.MIN_RECENT_GAMES
+            msg = (
+                f"INSUFFICIENT HISTORY FOR SELF-BASELINE ({speed_lbl})\n\n"
+                f"Games found in {speed_lbl}: {int(row.get('games_analyzed', 0))} "
+                f"(Minimum required: {min_req} = {cp.MIN_HISTORY_GAMES} historical + {cp.MIN_RECENT_GAMES} recent)\n"
+                f"Increase 'Games' to 30-50 and click Analyze again to evaluate temporal shifts."
+            )
+            ax.text(0.5, 0.5, msg, transform=ax.transAxes, ha="center", va="center", color=TEXT_SECONDARY, fontsize=9.5)
+            fig.tight_layout()
+            return fig
+
+        n_hist = int(row["historical_games"])
+        n_rec = int(row["recent_games"])
+        t_score = float(row["temporal_anomaly_score"])
+        flagged = bool(row["behavior_change_flag"])
+        rec_color = TIER_COLORS["HIGH_RISK"] if flagged else (
+            TIER_COLORS["MODERATE_SUSPICION"] if t_score >= 35.0 else ACCENT_INTERACTION
+        )
+
+        ax1 = fig.add_subplot(121)
+        ax2 = fig.add_subplot(122)
+        self._style_axis(ax1)
+        self._style_axis(ax2)
+
+        # Left subplot: Precision percentages (Historical vs Recent)
+        acc_labels = ["Top-1 Match (%)", "Critical Top-1 (%)"]
+        hist_acc = [
+            float(row["historical_top1_pct"] or 0.0),
+            float(row["historical_critical_top1_pct"] if pd.notna(row["historical_critical_top1_pct"]) else 0.0),
+        ]
+        rec_acc = [
+            float(row["recent_top1_pct"] or 0.0),
+            float(row["recent_critical_top1_pct"] if pd.notna(row["recent_critical_top1_pct"]) else 0.0),
+        ]
+
+        x1 = np.arange(len(acc_labels))
+        w = 0.34
+        b1_h = ax1.bar(x1 - w / 2, hist_acc, w, color=TEXT_SECONDARY, alpha=0.75, label=f"Historical ({n_hist}g)")
+        b1_r = ax1.bar(x1 + w / 2, rec_acc, w, color=rec_color, label=f"Recent ({n_rec}g)")
+
+        for bars, col in [(b1_h, TEXT_SECONDARY), (b1_r, TEXT_PRIMARY)]:
+            for bar in bars:
+                h = bar.get_height()
+                ax1.text(bar.get_x() + bar.get_width() / 2, h + 1.5, f"{h:.1f}%", ha="center", va="bottom", color=col, fontsize=8)
+
+        ax1.set_xticks(x1)
+        ax1.set_xticklabels(acc_labels, color=TEXT_PRIMARY, fontsize=8.5)
+        ax1.set_ylabel("Engine Match (%)", color=TEXT_SECONDARY, fontsize=8.5)
+        ax1.set_ylim(0, max(hist_acc + rec_acc + [60.0]) * 1.18)
+        ax1.set_title("Precision Shift", color=TEXT_PRIMARY, fontsize=9.5, fontweight="bold")
+        ax1.legend(facecolor=SEC_SURFACE, edgecolor=BORDER_COLOR, labelcolor=TEXT_PRIMARY, fontsize=7.5, loc="upper right")
+
+        # Right subplot: CP Loss, Move Time (s), and Clock CV (x10 for visual scale)
+        other_labels = ["Avg CP Loss", "Move Time (s)", "Time CV (x10)"]
+        h_cv = float(row["historical_time_cv"] if pd.notna(row["historical_time_cv"]) else 0.0)
+        r_cv = float(row["recent_time_cv"] if pd.notna(row["recent_time_cv"]) else 0.0)
+
+        hist_other = [float(row["historical_cp_loss"] or 0.0), float(row["historical_avg_move_time"] or 0.0), h_cv * 10.0]
+        rec_other = [float(row["recent_cp_loss"] or 0.0), float(row["recent_avg_move_time"] or 0.0), r_cv * 10.0]
+        hist_disp = [f"{hist_other[0]:.1f}", f"{hist_other[1]:.2f}s", f"{h_cv:.3f}"]
+        rec_disp = [f"{rec_other[0]:.1f}", f"{rec_other[1]:.2f}s", f"{r_cv:.3f}"]
+
+        x2 = np.arange(len(other_labels))
+        b2_h = ax2.bar(x2 - w / 2, hist_other, w, color=TEXT_SECONDARY, alpha=0.75, label="Historical")
+        b2_r = ax2.bar(x2 + w / 2, rec_other, w, color=rec_color, label="Recent")
+
+        pad2 = max(hist_other + rec_other + [10.0]) * 0.025
+        for bar, txt in zip(b2_h, hist_disp):
+            h = bar.get_height()
+            ax2.text(bar.get_x() + bar.get_width() / 2, h + pad2, txt, ha="center", va="bottom", color=TEXT_SECONDARY, fontsize=7.8)
+        for bar, txt in zip(b2_r, rec_disp):
+            h = bar.get_height()
+            ax2.text(bar.get_x() + bar.get_width() / 2, h + pad2, txt, ha="center", va="bottom", color=TEXT_PRIMARY, fontsize=7.8)
+
+        ax2.set_xticks(x2)
+        ax2.set_xticklabels(other_labels, color=TEXT_PRIMARY, fontsize=8.5)
+        ax2.set_ylim(0, max(hist_other + rec_other + [10.0]) * 1.22)
+        ax2.set_title("Error & Clock Pacing Shift", color=TEXT_PRIMARY, fontsize=9.5, fontweight="bold")
+
+        flag_str = " | BEHAVIOR SHIFT FLAGGED" if flagged else " | Stable / Normal Variance"
+        fig.suptitle(
+            f"Self-Baseline ({speed_lbl}) - {self.last_username} | Temporal Score: {t_score:.1f}/100{flag_str}",
+            color=TEXT_PRIMARY,
+            fontsize=10,
+            fontweight="bold",
+            y=0.98
+        )
+        fig.tight_layout(rect=[0, 0, 1, 0.93])
+        return fig
+
     def open_player_charts(self):
         if self.last_moves_df is None or self.last_moves_df.empty or not self.last_username:
             messagebox.showinfo("No Data", "Analyze a player first to view their charts.")
@@ -487,7 +588,7 @@ class PlayerCheckerApp:
 
         win = tk.Toplevel(self.root)
         win.title(f"Player Diagnostics - {self.last_username}")
-        win.geometry("740x500")
+        win.geometry("780x520")
         win.configure(bg=BG_COLOR)
 
         notebook = ttk.Notebook(win)
@@ -496,22 +597,22 @@ class PlayerCheckerApp:
         tab_quad = ttk.Frame(notebook, style="Dark.TFrame")
         tab_time = ttk.Frame(notebook, style="Dark.TFrame")
         tab_acc = ttk.Frame(notebook, style="Dark.TFrame")
+        tab_temp = ttk.Frame(notebook, style="Dark.TFrame")
 
         notebook.add(tab_quad, text="Signature Quadrant")
         notebook.add(tab_time, text="Move-Time (0-35s)")
         notebook.add(tab_acc, text="Accuracy vs. Bracket")
+        notebook.add(tab_temp, text="Self-Baseline (Hist vs. Rec)")
 
-        canvas_quad = FigureCanvasTkAgg(self._build_quadrant_figure(), master=tab_quad)
-        canvas_quad.draw()
-        canvas_quad.get_tk_widget().pack(fill="both", expand=True)
-
-        canvas_time = FigureCanvasTkAgg(self._build_movetime_figure(), master=tab_time)
-        canvas_time.draw()
-        canvas_time.get_tk_widget().pack(fill="both", expand=True)
-
-        canvas_acc = FigureCanvasTkAgg(self._build_accuracy_figure(), master=tab_acc)
-        canvas_acc.draw()
-        canvas_acc.get_tk_widget().pack(fill="both", expand=True)
+        for fig_builder, parent_tab in [
+            (self._build_quadrant_figure, tab_quad),
+            (self._build_movetime_figure, tab_time),
+            (self._build_accuracy_figure, tab_acc),
+            (self._build_temporal_figure, tab_temp),
+        ]:
+            canvas = FigureCanvasTkAgg(fig_builder(), master=parent_tab)
+            canvas.draw()
+            canvas.get_tk_widget().pack(fill="both", expand=True)
 
     def start_analysis(self):
         username = self.user_entry.get().strip()
@@ -522,7 +623,7 @@ class PlayerCheckerApp:
         try:
             games = int(self.games_spin.get())
         except ValueError:
-            games = 15
+            games = 30
 
         self.run_btn.config(state="disabled")
         self.chart_btn.config(state="disabled")
@@ -531,7 +632,7 @@ class PlayerCheckerApp:
             "header": "Running Engine Evaluation",
             "score": "--",
             "tier": "NORMAL",
-            "metrics": "Analyzing... this may take a few seconds depending on move count."
+            "metrics": "Analyzing... downloading games and computing cross-sectional + personal baselines."
         }])
 
         threading.Thread(target=self._run_worker, args=(username, games), daemon=True).start()
@@ -574,17 +675,44 @@ class PlayerCheckerApp:
             combined.to_csv(out_csv_full_path, index=False)
 
             blocks = []
+            min_req = cp.MIN_HISTORY_GAMES + cp.MIN_RECENT_GAMES
             for _, r in result_df.iterrows():
                 tier_str = str(r["risk_tier"])
+                t_status = str(r.get("temporal_status", "INSUFFICIENT_HISTORY"))
+
+                if t_status == "SUFFICIENT_HISTORY":
+                    t_score = float(r["temporal_anomaly_score"])
+                    flagged = bool(r["behavior_change_flag"])
+                    flag_txt = "SUDDEN BEHAVIOR SHIFT FLAGGED" if flagged else "No abnormal multi-signal shift"
+                    t_header = f"[Self-Baseline] Temporal Score: {t_score:.1f}/100 ({flag_txt})"
+                    t_tag = "HIGH_RISK" if flagged else ("MODERATE_SUSPICION" if t_score >= 35.0 else "NORMAL")
+                    t_body_tag = ""
+                    t_metrics = (
+                        f"Window Split : Hist {int(r['historical_games'])}g vs. Recent {int(r['recent_games'])}g\n"
+                        f"CP Loss      : {r['historical_cp_loss']} -> {r['recent_cp_loss']} (Improvement: {r['cp_loss_improvement']:+.2f})\n"
+                        f"Top-1 Match  : {r['historical_top1_pct']}% -> {r['recent_top1_pct']}% (Improvement: {r['top1_improvement']:+.2f}%)\n"
+                        f"Clock CV     : {r['historical_time_cv']} -> {r['recent_time_cv']} (Shift: {r['time_cv_shift']:+.3f})"
+                    )
+                else:
+                    t_header = f"[Self-Baseline] INSUFFICIENT_HISTORY ({int(r['games_analyzed'])}/{min_req} games in {str(r['speed']).upper()})"
+                    t_tag = "muted"
+                    t_body_tag = "muted"
+                    t_metrics = f"Need at least {cp.MIN_HISTORY_GAMES} historical + {cp.MIN_RECENT_GAMES} recent games in this pool."
+
                 blocks.append({
                     "header": f"Pool: {str(r['speed']).upper()} | Peak Elo: {r['max_elo']} | Games: {r['games_analyzed']} ({r['moves_analyzed']} moves)",
                     "score": f"{r['fraud_risk_score']}",
                     "tier": tier_str if tier_str in TIER_COLORS else "NORMAL",
                     "metrics": (
-                        f"Avg CP Loss: {r['avg_cp_loss']} (Baseline: {r['baseline_cp_loss']})\n"
-                        f"Top-1 Match: {r['top1_pct']}% (Baseline: {r['baseline_top1_pct']}%)\n"
+                        f"Cross-Sectional Score: {r['cross_sectional_score']}/100\n"
+                        f"Avg CP Loss: {r['avg_cp_loss']} (Peer Baseline: {r['baseline_cp_loss']})\n"
+                        f"Top-1 Match: {r['top1_pct']}% (Peer Baseline: {r['baseline_top1_pct']}%)\n"
                         f"Avg Move Time: {r['avg_move_time']}s | Time CV: {r['time_cv']}"
-                    )
+                    ),
+                    "temporal_header": t_header,
+                    "temporal_tag": t_tag,
+                    "temporal_body_tag": t_body_tag,
+                    "temporal_metrics": t_metrics,
                 })
             self.root.after(0, self._on_success, username, moves_df, result_df, blocks)
 

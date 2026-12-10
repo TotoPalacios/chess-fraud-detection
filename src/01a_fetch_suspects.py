@@ -11,19 +11,37 @@ from itertools import cycle
 RAW_DIR = "data/raw"
 os.makedirs(RAW_DIR, exist_ok=True)
 
-HEADERS = {
-    "Accept": "application/x-ndjson",
-    "User-Agent": "ChessFairPlayResearch/1.0 (https://github.com/TotoPalacios/chess-fraud-detection)"
-}
 
-MAX_ACCOUNT_AGE_DAYS = 45
-MIN_NEW_ACCOUNT_ELO = 2000 # ~1850 Chess.com equivalent
-ELO_SPIKE_THRESHOLD = 250
+def load_lichess_token():
+    """Read LICHESS_TOKEN from environment or project-root .env file."""
+    token = os.getenv("LICHESS_TOKEN", "").strip()
+    if token:
+        return token
+    env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+    if os.path.exists(env_path):
+        with open(env_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("LICHESS_TOKEN="):
+                    return line.split("=", 1)[1].strip().strip('"').strip("'")
+    return ""
+
+
+LICHESS_TOKEN = load_lichess_token()
+
+SESSION = requests.Session()
+SESSION.headers.update({
+    "User-Agent": "ChessFairPlayResearch/1.0 (https://github.com/TotoPalacios/chess-fraud-detection)"
+})
+if LICHESS_TOKEN:
+    SESSION.headers["Authorization"] = f"Bearer {LICHESS_TOKEN}"
+
 GAMES_PER_USER = 30
+SUSPECT_SCORE_THRESHOLD = 3   # exploratory selection score (not cheating proof)
 
 TARGET_COUNTS = {
-    "suspect_0": 35,
-    "control_0": 25
+    "suspect_0": 80,
+    "control_0": 100
 }
 
 
@@ -88,12 +106,12 @@ def get_existing_counts():
 
 
 # ------------------------------------------------------------------------------
-# 3. API QUERIES & CLASSIFICATION
+# 3. API QUERIES & HEURISTIC SCORING
 # ------------------------------------------------------------------------------
-def get_recent_tournament_players(max_tournaments=15):
+def get_recent_tournament_players(max_tournaments=60):
     """Fetch unique usernames from recent Blitz and Rapid Arena tournaments."""
     print("[*] Fetching recent Blitz and Rapid tournaments from Lichess...")
-    resp = requests.get(
+    resp = SESSION.get(
         "https://lichess.org/api/tournament",
         headers={"Accept": "application/json"},
         timeout=15
@@ -110,18 +128,22 @@ def get_recent_tournament_players(max_tournaments=15):
     usernames = set()
     for t in tqdm_spinner(valid_tournaments[:max_tournaments], desc="Scanning tournaments"):
         t_id = t["id"]
-        r = requests.get(
-            f"https://lichess.org/api/tournament/{t_id}/results",
-            params={"nb": 300},
-            headers=HEADERS,
-            timeout=15
-        )
-        if r.status_code != 200:
+        try:
+            r = SESSION.get(
+                f"https://lichess.org/api/tournament/{t_id}/results",
+                params={"nb": 300},
+                headers={"Accept": "application/x-ndjson"},
+                timeout=15
+            )
+            if r.status_code == 200:
+                for line in r.text.strip().split("\n"):
+                    if line:
+                        usernames.add(json.loads(line)["username"])
+            elif r.status_code == 429:
+                time.sleep(5)
+        except requests.RequestException:
             continue
-        for line in r.text.strip().split("\n"):
-            if line:
-                usernames.add(json.loads(line)["username"])
-        time.sleep(0.3)
+        time.sleep(0.35)
 
     print(f"[+] Collected {len(usernames)} unique Blitz/Rapid players.\n")
     return list(usernames)
@@ -132,33 +154,127 @@ def fetch_users_batch(usernames):
     profiles = []
     batches = [usernames[i:i + 300] for i in range(0, len(usernames), 300)]
     for batch in tqdm_spinner(batches, desc="Fetching user profiles"):
-        resp = requests.post(
-            "https://lichess.org/api/users",
-            data=",".join(batch),
-            headers={"Accept": "application/json"},
-            timeout=20
-        )
-        if resp.status_code == 200:
-            profiles.extend(resp.json())
+        try:
+            resp = SESSION.post(
+                "https://lichess.org/api/users",
+                data=",".join(batch),
+                headers={"Accept": "application/json"},
+                timeout=20
+            )
+            if resp.status_code == 200:
+                profiles.extend(resp.json())
+            elif resp.status_code == 429:
+                time.sleep(6)
+        except requests.RequestException:
+            pass
         time.sleep(0.5)
     return profiles
 
 
-def has_recent_elo_spike(username, spike_threshold=ELO_SPIKE_THRESHOLD):
-    """Check if the player gained more than X Elo points in the last 30 days."""
-    try:
-        resp = requests.get(
-            f"https://lichess.org/api/user/{username}/rating-history",
-            headers={"Accept": "application/json"},
-            timeout=10
-        )
-        if resp.status_code != 200:
-            return False
-    except requests.RequestException:
-        return False
+def extract_profile_signals(profile, now_ms):
+    """Extract rating, RD, games, and account age from a Lichess user profile."""
+    perfs = profile.get("perfs", {})
+    rapid = perfs.get("rapid", {})
+    blitz = perfs.get("blitz", {})
 
-    history = resp.json()
-    thirty_days_ago = datetime.now(timezone.utc).timestamp() - (30 * 86400)
+    rapid_elo = rapid.get("rating", 0) or 0
+    blitz_elo = blitz.get("rating", 0) or 0
+    rapid_games = rapid.get("games", 0) or 0
+    blitz_games = blitz.get("games", 0) or 0
+
+    if blitz_elo > rapid_elo:
+        best_elo, best_games = blitz_elo, blitz_games
+        best_rd = blitz.get("rd", 0) or 0
+        best_prov = bool(blitz.get("prov", False))
+    else:
+        best_elo, best_games = rapid_elo, rapid_games
+        best_rd = rapid.get("rd", 0) or 0
+        best_prov = bool(rapid.get("prov", False))
+
+    total_games = rapid_games + blitz_games
+    created_at = profile.get("createdAt")
+    age_days = ((now_ms - created_at) / (1000 * 86400)) if created_at else None
+
+    return {
+        "best_elo": best_elo,
+        "best_games": best_games,
+        "best_rd": best_rd,
+        "best_prov": best_prov,
+        "total_games": total_games,
+        "age_days": age_days,
+    }
+
+
+def score_profile_base(sig):
+    """Compute base heuristic points from profile snapshot before rating history."""
+    pts = 0
+    reasons = []
+
+    age = sig["age_days"]
+    elo = sig["best_elo"]
+    rd = sig["best_rd"]
+    games = sig["best_games"]
+
+    if age is not None and age <= 180:
+        pts += 1
+        reasons.append(f"age={int(age)}d")
+    if elo >= 1800:
+        pts += 1
+        reasons.append(f"elo>={elo}")
+    if elo >= 2100:
+        pts += 1
+        reasons.append("elo>=2100")
+    if elo >= 2400:
+        pts += 1
+        reasons.append("elo>=2400")
+    if sig["best_prov"] or rd >= 110:
+        pts += 1
+        reasons.append(f"rd={rd}")
+    if 0 < games <= 50:
+        pts += 1
+        reasons.append(f"games={games}")
+
+    return pts, reasons
+
+
+def fetch_elo_gains(username, max_retries=3):
+    """Return max 30d and 90d Elo gains across Blitz and Rapid from rating-history."""
+    resp = None
+    for attempt in range(max_retries):
+        try:
+            resp = SESSION.get(
+                f"https://lichess.org/api/user/{username}/rating-history",
+                headers={"Accept": "application/json"},
+                timeout=10
+            )
+            if resp.status_code == 200:
+                break
+            if resp.status_code == 429:
+                wait_secs = 5 * (attempt + 1)
+                tqdm.write(f"    [429 Rate Limit] Sleeping {wait_secs}s on {username}...")
+                time.sleep(wait_secs)
+                continue
+            return 0, 0
+        except requests.RequestException:
+            if attempt < max_retries - 1:
+                time.sleep(2)
+                continue
+            return 0, 0
+
+    if resp is None or resp.status_code != 200:
+        return 0, 0
+
+    try:
+        history = resp.json()
+    except ValueError:
+        return 0, 0
+
+    now_ts = datetime.now(timezone.utc).timestamp()
+    cutoff_30d = now_ts - (30 * 86400)
+    cutoff_90d = now_ts - (90 * 86400)
+
+    max_gain_30d = 0
+    max_gain_90d = 0
 
     for perf in history:
         if perf.get("name") not in ("Blitz", "Rapid"):
@@ -167,67 +283,141 @@ def has_recent_elo_spike(username, spike_threshold=ELO_SPIKE_THRESHOLD):
         if len(points) < 2:
             continue
 
-        recent_ratings = [
-            rating for y, m, d, rating in points
-            if datetime(y, m + 1, d, tzinfo=timezone.utc).timestamp() >= thirty_days_ago
-        ]
-        if len(recent_ratings) >= 2 and (max(recent_ratings) - min(recent_ratings)) >= spike_threshold:
-            return True
+        r30, r90 = [], []
+        for point in points:
+            if not isinstance(point, (list, tuple)) or len(point) < 4:
+                continue
+            y, m, d, rating = point[:4]
+            try:
+                ts = datetime(y, m + 1, d, tzinfo=timezone.utc).timestamp()
+            except ValueError:
+                continue
+            if ts >= cutoff_90d:
+                r90.append(rating)
+                if ts >= cutoff_30d:
+                    r30.append(rating)
 
-    return False
+        if len(r30) >= 2:
+            max_gain_30d = max(max_gain_30d, max(r30) - min(r30))
+        if len(r90) >= 2:
+            max_gain_90d = max(max_gain_90d, max(r90) - min(r90))
+
+    return max_gain_30d, max_gain_90d
+
+
+def print_funnel_diagnostics(active_profiles, now_ms):
+    """Print population counts across exploratory thresholds to diagnose bottlenecks."""
+    ages = []
+    elos = []
+    rds = []
+    missing_age = 0
+    missing_elo = 0
+
+    for p in active_profiles:
+        sig = extract_profile_signals(p, now_ms)
+        if sig["age_days"] is None:
+            missing_age += 1
+        else:
+            ages.append(sig["age_days"])
+        if sig["best_elo"] <= 0:
+            missing_elo += 1
+        elos.append(sig["best_elo"])
+        rds.append(sig["best_rd"])
+
+    print("[*] Population Funnel Diagnostics:")
+    print(f"    Total active accounts : {len(active_profiles)}")
+    print(f"    Age <= 150d         : {sum(1 for a in ages if a <= 150)}")
+    print(f"    Age <= 365d         : {sum(1 for a in ages if a <= 365)}")
+    print(f"    Best Elo >= 1800    : {sum(1 for e in elos if e >= 1800)}")
+    print(f"    Best Elo >= 1600    : {sum(1 for e in elos if e >= 1600)}")
+    print(f"    High RD (>= 110)    : {sum(1 for r in rds if r >= 110)}")
+    print(f"    Missing age / Elo   : {missing_age} / {missing_elo}\n")
 
 
 def classify_players(profiles, existing_suspects, existing_controls):
-    """Classify new player profiles only up to remaining quota."""
+    """Select suspect_0 via heuristic scoring + rating spikes, and control_0 from stable players."""
     buckets = {"suspect_0": [], "control_0": []}
     need_suspects = max(0, TARGET_COUNTS["suspect_0"] - len(existing_suspects))
     need_controls = max(0, TARGET_COUNTS["control_0"] - len(existing_controls))
 
     now_ms = datetime.now(timezone.utc).timestamp() * 1000
-    remaining_for_spike = []
+    active_profiles = [
+        p for p in profiles
+        if p.get("username") and not p.get("disabled") and not p.get("tosViolation")
+    ]
+    print_funnel_diagnostics(active_profiles, now_ms)
 
-    print("[*] Pass 1: Filtering new +2000 accounts and baseline players...")
-    for p in profiles:
-        uname = p.get("username")
-        if not uname or p.get("disabled") or p.get("tosViolation"):
-            continue
+    candidates = []
+    for p in active_profiles:
+        uname = p["username"]
         if uname.lower() in existing_suspects or uname.lower() in existing_controls:
             continue
 
-        perfs = p.get("perfs", {})
-        rapid_elo = perfs.get("rapid", {}).get("rating", 0)
-        blitz_elo = perfs.get("blitz", {}).get("rating", 0)
-        best_elo = max(rapid_elo, blitz_elo)
-        total_games = perfs.get("rapid", {}).get("games", 0) + perfs.get("blitz", {}).get("games", 0)
-
-        if total_games < 25:
+        sig = extract_profile_signals(p, now_ms)
+        if sig["total_games"] < 15:
             continue
 
-        age_days = (now_ms - p.get("createdAt", now_ms)) / (1000 * 86400)
+        pts, reasons = score_profile_base(sig)
+        age_ok = sig["age_days"] is not None and sig["age_days"] <= 365
+        elo_ok = sig["best_elo"] >= 1600
 
-        if age_days <= MAX_ACCOUNT_AGE_DAYS and best_elo >= MIN_NEW_ACCOUNT_ELO:
-            if len(buckets["suspect_0"]) < need_suspects:
-                buckets["suspect_0"].append(uname)
-                print(f"    [SUSPECT_0 - New +2000] {uname} (Age: {int(age_days)}d, Elo: {best_elo})")
+        if pts >= 1 or age_ok or elo_ok:
+            candidates.append((pts, uname, sig, reasons))
+
+    candidates.sort(key=lambda c: (c[2]["best_elo"], c[0]), reverse=True)
+    history_pool = [c for c in candidates if c[0] >= 1 or c[2]["best_elo"] >= 1650][:350]
+    scored_suspects = []
+
+    if need_suspects > 0 and history_pool:
+        print(f"[*] Pass 1: Scoring up to {len(history_pool)} candidates (30d/90d Elo gains + profile signals)...")
+        for base_pts, uname, sig, reasons in tqdm_spinner(history_pool, desc="Scoring candidates"):
+            time.sleep(0.45)
+            gain_30d, gain_90d = fetch_elo_gains(uname)
+            pts = base_pts
+            item_reasons = list(reasons)
+
+            if gain_30d >= 100:
+                pts += 2
+                item_reasons.append(f"+{gain_30d}@30d")
+            elif gain_30d >= 75:
+                pts += 1
+                item_reasons.append(f"+{gain_30d}@30d")
+
+            if gain_90d >= 150:
+                pts += 2
+                item_reasons.append(f"+{gain_90d}@90d")
+
+            if pts >= SUSPECT_SCORE_THRESHOLD:
+                scored_suspects.append((pts, uname, sig, item_reasons))
+
+    scored_suspects.sort(key=lambda x: (x[0], x[2]["best_elo"]), reverse=True)
+    for pts, uname, sig, item_reasons in scored_suspects[:need_suspects]:
+        buckets["suspect_0"].append(uname)
+        print(f"    [SUSPECT_0 score={pts}] {uname} (Elo: {sig['best_elo']}, {', '.join(item_reasons)})")
+
+    selected_suspect_set = {u.lower() for u in buckets["suspect_0"]}
+    for p in active_profiles:
+        if len(buckets["control_0"]) >= need_controls:
+            break
+        uname = p["username"]
+        if (
+            uname.lower() in existing_suspects
+            or uname.lower() in existing_controls
+            or uname.lower() in selected_suspect_set
+        ):
             continue
 
-        if best_elo >= 1600 and age_days <= 365:
-            remaining_for_spike.append((uname, best_elo))
-
-        if len(buckets["control_0"]) < need_controls:
-            if age_days > 180 and 1400 <= best_elo <= 2200:
-                buckets["control_0"].append(uname)
-
-    still_need_suspects = need_suspects - len(buckets["suspect_0"])
-    if still_need_suspects > 0 and remaining_for_spike:
-        print(f"\n[*] Pass 2: Scanning for {still_need_suspects} sharp Elo spikes (+{ELO_SPIKE_THRESHOLD} in 30d)...")
-        for uname, best_elo in tqdm_spinner(remaining_for_spike[:150], desc="Checking Elo history"):
-            if len(buckets["suspect_0"]) >= need_suspects:
-                break
-            time.sleep(0.35)
-            if has_recent_elo_spike(uname):
-                buckets["suspect_0"].append(uname)
-                tqdm.write(f"    [SUSPECT_0 - Elo Spike] {uname} (Elo: {best_elo})")
+        sig = extract_profile_signals(p, now_ms)
+        age = sig["age_days"]
+        elo = sig["best_elo"]
+        if (
+            sig["total_games"] >= 25
+            and age is not None and age > 180
+            and 1400 <= elo <= 2600
+            and sig["best_rd"] < 100
+            and not sig["best_prov"]
+        ):
+            buckets["control_0"].append(uname)
 
     return buckets
 
@@ -235,36 +425,70 @@ def classify_players(profiles, existing_suspects, existing_controls):
 # ------------------------------------------------------------------------------
 # 4. PGN DOWNLOADER & MAIN
 # ------------------------------------------------------------------------------
-def download_user_pgns(username, label_prefix):
+def download_user_pgns(username, label_prefix, max_retries=3):
     """Download recent Blitz/Rapid games with clock timestamps (%clk)."""
     filepath = os.path.join(RAW_DIR, f"{label_prefix}_{username}.pgn")
     if os.path.exists(filepath):
-        return
+        return True
 
-    url = f"https://lichess.org/api/games/user/{username}"
-    params = {
-        "max": GAMES_PER_USER,
-        "perfType": "blitz,rapid",
-        "clocks": "true",
-        "evals": "false",
-        "opening": "true"
-    }
-    try:
-        resp = requests.get(url, params=params, headers={"Accept": "application/x-chess-pgn"}, timeout=30)
-        if resp.status_code == 200 and resp.text.strip():
-            with open(filepath, "w", encoding="utf-8") as f:
-                f.write(resp.text)
-    except requests.RequestException:
-        pass
+    url = f"https://lichess.org/api/games/user/{username.lower()}"
+    pgn_headers = {"Accept": "application/x-chess-pgn"}
+
+    for attempt in range(max_retries):
+        params = {
+            "max": GAMES_PER_USER,
+            "perfType": "blitz,rapid",
+            "clocks": "true",
+            "evals": "false",
+            "opening": "true"
+        }
+        try:
+            resp = SESSION.get(url, params=params, headers=pgn_headers, timeout=30)
+            if resp.status_code == 200 and resp.text.strip():
+                with open(filepath, "w", encoding="utf-8") as f:
+                    f.write(resp.text)
+                return True
+
+            if resp.status_code == 429:
+                wait_secs = 15 * (attempt + 1)
+                tqdm.write(f"    [429 Rate Limit] Sleeping {wait_secs}s on {username}...")
+                time.sleep(wait_secs)
+                continue
+
+            if resp.status_code == 404 and attempt == 0:
+                fallback_params = {
+                    "max": GAMES_PER_USER,
+                    "clocks": "true",
+                    "evals": "false",
+                    "opening": "true"
+                }
+                r2 = SESSION.get(url, params=fallback_params, headers=pgn_headers, timeout=30)
+                if r2.status_code == 200 and r2.text.strip():
+                    with open(filepath, "w", encoding="utf-8") as f:
+                        f.write(r2.text)
+                    return True
+
+            tqdm.write(f"    [!] Empty/non-200 PGN for {username} (status={resp.status_code})")
+            return False
+        except requests.RequestException as exc:
+            if attempt < max_retries - 1:
+                time.sleep(3)
+                continue
+            tqdm.write(f"    [!] Download error for {username}: {exc}")
+            return False
+
+    return False
 
 
 def main():
+    print("[+] LICHESS_TOKEN loaded from .env/env." if LICHESS_TOKEN else "[!] Warning: LICHESS_TOKEN not set.")
+
     existing_suspects, existing_controls = get_existing_counts()
     if len(existing_suspects) >= TARGET_COUNTS["suspect_0"] and len(existing_controls) >= TARGET_COUNTS["control_0"]:
         print(f"[*] Already have {len(existing_suspects)} suspect_0 and {len(existing_controls)} control_0 on disk. Skipping.")
         return
 
-    usernames = get_recent_tournament_players(max_tournaments=15)
+    usernames = get_recent_tournament_players(max_tournaments=60)
     profiles = fetch_users_batch(usernames)
     buckets = classify_players(profiles, existing_suspects, existing_controls)
 
@@ -272,13 +496,15 @@ def main():
     for k, v in buckets.items():
         print(f"    - {k}: +{len(v)} players")
 
+    saved_counts = {k: 0 for k in buckets}
     for label, users in buckets.items():
         if users:
             for u in tqdm_spinner(users, desc=f"Downloading {label}"):
-                download_user_pgns(u, label)
-                time.sleep(0.7)
+                if download_user_pgns(u, label):
+                    saved_counts[label] += 1
+                time.sleep(1.5)
 
-    print("\n[OK] Done. Ready for 01b / 02.")
+    print(f"\n[OK] Saved PGNs -> suspect_0: +{saved_counts['suspect_0']}, control_0: +{saved_counts['control_0']}. Ready for 01b / 02.")
 
 
 if __name__ == "__main__":

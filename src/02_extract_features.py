@@ -101,6 +101,26 @@ def parse_clock(comment: str) -> float | None:
     return int(h) * 3600 + int(m) * 60 + float(s)
 
 
+def parse_speed(time_control: str) -> str:
+    """classify game speed as 'blitz' or 'rapid' from base time control seconds."""
+    if not time_control:
+        return "rapid"
+    base_str = str(time_control).split("+")[0].strip()
+    try:
+        base_secs = float(base_str)
+    except ValueError:
+        return "rapid"
+    return "blitz" if base_secs < 480 else "rapid"
+
+
+def parse_elo(val, default: int = 1500) -> int:
+    """safely parse player rating headers that may be '?' or missing."""
+    try:
+        return int(val)
+    except (ValueError, TypeError):
+        return default
+
+
 def score_to_cp(score: chess.engine.PovScore, turn: chess.Color) -> int:
     """convert stockfish evaluation (including mate scores) to centipawns from mover's pov."""
     pov = score.pov(turn)
@@ -129,12 +149,12 @@ def analyze_pgn_file(filepath: str, engine: chess.engine.SimpleEngine) -> list[d
             black = game.headers.get("Black", "").lower()
             if target_user == white:
                 target_color = chess.WHITE
-                player_elo = int(game.headers.get("WhiteElo", 1500))
-                opp_elo = int(game.headers.get("BlackElo", 1500))
+                player_elo = parse_elo(game.headers.get("WhiteElo"), 1500)
+                opp_elo = parse_elo(game.headers.get("BlackElo"), 1500)
             elif target_user == black:
                 target_color = chess.BLACK
-                player_elo = int(game.headers.get("BlackElo", 1500))
-                opp_elo = int(game.headers.get("WhiteElo", 1500))
+                player_elo = parse_elo(game.headers.get("BlackElo"), 1500)
+                opp_elo = parse_elo(game.headers.get("WhiteElo"), 1500)
             else:
                 continue
 
@@ -177,6 +197,7 @@ def analyze_pgn_file(filepath: str, engine: chess.engine.SimpleEngine) -> list[d
                             "game_id": game_id,
                             "date": date_played,
                             "time_control": time_control,
+                            "speed": parse_speed(time_control),
                             "player": target_user,
                             "group": group,
                             "is_cheater_label": is_cheater,

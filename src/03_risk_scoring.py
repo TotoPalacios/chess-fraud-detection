@@ -51,13 +51,14 @@ def compute_risk_scores():
     con = duckdb.connect(database=":memory:")
     con.register("baseline_ref", baseline_df)
 
-    # enrich move-level data with lichess glicko-2 brackets and speed category
+    # enrich move-level data with lichess glicko-2 brackets, speed category, and capped cp_loss
     enrich_query = f"""
     CREATE TABLE enriched_moves AS
     WITH base AS (
         SELECT
             *,
             "group" AS cohort,
+            LEAST(cp_loss, 150.0) AS capped_cp_loss,
             CASE
                 WHEN TRY_CAST(SPLIT_PART(CAST(time_control AS VARCHAR), '+', 1) AS INTEGER) < 480 THEN 'blitz'
                 ELSE 'rapid'
@@ -89,49 +90,115 @@ def compute_risk_scores():
     # export enriched moves for downstream drill-down visuals
     con.execute(f"COPY enriched_moves TO '{OUT_SCORED_PARQUET}' (FORMAT PARQUET);")
 
-    # aggregate at player-speed level and compute anomaly z-scores
+    # aggregate at game level first to detect selective cheating bursts, then at player-speed level
     ranking_query = f"""
-    WITH player_stats AS (
+    WITH game_stats AS (
         SELECT
             player,
             cohort,
             speed,
-            MAX(player_elo) AS max_elo,
-            MODE(elo_bracket) AS primary_bracket,
-            COUNT(DISTINCT game_id) AS games_analyzed,
-            COUNT(*) AS moves_analyzed,
-            ROUND(AVG(cp_loss), 2) AS avg_cp_loss,
-            ROUND(AVG(top1_match) * 100, 2) AS top1_pct,
-            ROUND(AVG(CASE WHEN ABS(best_cp) <= 150 AND move_number > 12 THEN top1_match END) * 100, 2) AS critical_top1_pct,
-            ROUND(AVG(move_time), 2) AS avg_move_time,
-            ROUND(STDDEV_SAMP(move_time) / NULLIF(AVG(move_time), 0), 3) AS time_cv,
-            -- expected baseline metrics weighted across the player's games
-            AVG(ref_cp_loss_mean) AS exp_cp_loss,
-            AVG(ref_cp_loss_std) AS exp_cp_loss_std,
-            AVG(ref_top1_mean) AS exp_top1,
-            AVG(ref_top1_std) AS exp_top1_std
+            game_id,
+            COUNT(*) AS game_moves,
+            AVG(capped_cp_loss) AS game_cp_loss,
+            AVG(top1_match) * 100.0 AS game_top1_pct,
+            AVG(ref_cp_loss_mean) AS game_exp_cp_loss,
+            AVG(ref_top1_mean) * 100.0 AS game_exp_top1_pct,
+            ROW_NUMBER() OVER (
+                PARTITION BY player, cohort, speed
+                ORDER BY AVG(capped_cp_loss) ASC, AVG(top1_match) DESC
+            ) AS best_game_rank
         FROM enriched_moves
+        GROUP BY player, cohort, speed, game_id
+        HAVING COUNT(*) >= 10
+    ),
+    peak_games AS (
+        SELECT
+            player,
+            cohort,
+            speed,
+            AVG(game_cp_loss) AS peak3_cp_loss,
+            AVG(game_top1_pct) AS peak3_top1_pct,
+            AVG(game_exp_cp_loss) AS peak3_exp_cp_loss,
+            AVG(game_exp_top1_pct) AS peak3_exp_top1_pct
+        FROM game_stats
+        WHERE best_game_rank <= 3
         GROUP BY player, cohort, speed
+    ),
+    player_stats AS (
+        SELECT
+            m.player,
+            m.cohort,
+            m.speed,
+            MAX(m.player_elo) AS max_elo,
+            MODE(m.elo_bracket) AS primary_bracket,
+            COUNT(DISTINCT m.game_id) AS games_analyzed,
+            COUNT(*) AS moves_analyzed,
+            ROUND(AVG(m.cp_loss), 2) AS avg_cp_loss,
+            ROUND(AVG(m.capped_cp_loss), 2) AS avg_capped_cp_loss,
+            ROUND(AVG(m.top1_match) * 100, 2) AS top1_pct,
+            ROUND(AVG(CASE WHEN ABS(m.best_cp) <= 150 AND m.move_number > 12 THEN m.top1_match END) * 100, 2) AS critical_top1_pct,
+            ROUND(AVG(m.move_time), 2) AS avg_move_time,
+            ROUND(STDDEV_SAMP(m.move_time) / NULLIF(AVG(m.move_time), 0), 3) AS time_cv,
+            AVG(m.ref_cp_loss_mean) AS exp_cp_loss,
+            AVG(m.ref_cp_loss_std) AS exp_cp_loss_std,
+            AVG(m.ref_top1_mean) AS exp_top1,
+            AVG(m.ref_top1_std) AS exp_top1_std,
+            COALESCE(MAX(p.peak3_cp_loss), AVG(m.capped_cp_loss)) AS peak3_cp_loss,
+            COALESCE(MAX(p.peak3_top1_pct), AVG(m.top1_match) * 100.0) AS peak3_top1_pct
+        FROM enriched_moves m
+        LEFT JOIN peak_games p
+            ON m.player = p.player AND m.cohort = p.cohort AND m.speed = p.speed
+        GROUP BY m.player, m.cohort, m.speed
         HAVING COUNT(*) >= {MIN_EVALUATED_MOVES}
+    ),
+    speed_baselines AS (
+        SELECT
+            *,
+            COALESCE(
+                AVG(CASE WHEN cohort = 'control_0' THEN time_cv END) OVER (PARTITION BY speed),
+                AVG(time_cv) OVER (PARTITION BY speed),
+                1.15
+            ) AS exp_time_cv,
+            COALESCE(
+                STDDEV_SAMP(CASE WHEN cohort = 'control_0' THEN time_cv END) OVER (PARTITION BY speed),
+                STDDEV_SAMP(time_cv) OVER (PARTITION BY speed),
+                0.25
+            ) AS exp_time_cv_std
+        FROM player_stats
     ),
     z_scored AS (
         SELECT
             *,
-            -- standard error of the mean adjustment for sample size stability
-            ROUND((exp_cp_loss - avg_cp_loss) / NULLIF(exp_cp_loss_std / SQRT(moves_analyzed), 0), 2) AS z_accuracy_cp,
-            ROUND(((top1_pct / 100.0) - exp_top1) / NULLIF(exp_top1_std / SQRT(moves_analyzed), 0), 2) AS z_top1_match,
-            -- low coefficient of variation (< 0.85) signals robotic/alt-tab pacing
-            ROUND(GREATEST(0, (1.15 - COALESCE(time_cv, 1.15)) * 10), 2) AS robotic_pacing_score
-        FROM player_stats
+            -- cap effective sample size at 120 moves so Z-scores stay comparable across players
+            ROUND((exp_cp_loss - avg_capped_cp_loss) / NULLIF(exp_cp_loss_std / SQRT(LEAST(moves_analyzed, 120)), 0), 2) AS z_accuracy_cp,
+            ROUND(((top1_pct / 100.0) - exp_top1) / NULLIF(exp_top1_std / SQRT(LEAST(moves_analyzed, 120)), 0), 2) AS z_top1_match,
+            -- burst detection: best 3 games accuracy vs expected baseline
+            ROUND((exp_cp_loss - peak3_cp_loss) / NULLIF(exp_cp_loss_std / SQRT(60.0), 0), 2) AS z_peak_cp,
+            ROUND(((peak3_top1_pct / 100.0) - exp_top1) / NULLIF(exp_top1_std / SQRT(60.0), 0), 2) AS z_peak_top1,
+            -- speed-normalized pacing anomaly (0 to 10 scale)
+            ROUND(GREATEST(0.0, LEAST(10.0,
+                ((exp_time_cv - COALESCE(time_cv, exp_time_cv)) / NULLIF(GREATEST(exp_time_cv_std, 0.15), 0)) * 3.0
+            )), 2) AS robotic_pacing_score
+        FROM speed_baselines
     ),
     scored AS (
         SELECT
             *,
             ROUND(LEAST(100.0, GREATEST(0.0,
+                -- 1. overall accuracy & top-1 engine match (up to ~45 pts)
                 (GREATEST(0, COALESCE(z_accuracy_cp, 0)) * 4.5) +
                 (GREATEST(0, COALESCE(z_top1_match, 0)) * 4.5) +
-                (robotic_pacing_score * 4.0) +
-                (GREATEST(0, COALESCE(critical_top1_pct, top1_pct) - (COALESCE(exp_top1, 0) * 100)) * 0.8)
+                -- 2. selective burst accuracy across top-3 games (up to ~35 pts)
+                (GREATEST(0, COALESCE(z_peak_cp, 0)) * 2.5) +
+                (GREATEST(0, COALESCE(z_peak_top1, 0)) * 2.5) +
+                -- 3. critical middle-game precision bonus (up to ~15 pts)
+                (GREATEST(0, COALESCE(critical_top1_pct, top1_pct) - (COALESCE(exp_top1, 0) * 100)) * 0.9) +
+                -- 4. robotic pacing amplifies risk ONLY when accuracy is already above baseline
+                (CASE
+                    WHEN COALESCE(z_accuracy_cp, 0) > 0.5 OR COALESCE(z_peak_cp, 0) > 1.0
+                    THEN robotic_pacing_score * 2.0
+                    ELSE robotic_pacing_score * 0.4
+                END)
             )), 1) AS fraud_risk_score
         FROM z_scored
     )
@@ -156,7 +223,7 @@ def compute_risk_scores():
         fraud_risk_score,
         CASE
             WHEN fraud_risk_score >= 75 THEN 'HIGH_RISK'
-            WHEN fraud_risk_score >= 45 THEN 'MODERATE_SUSPICION'
+            WHEN fraud_risk_score >= 50 THEN 'MODERATE_SUSPICION'
             ELSE 'NORMAL'
         END AS risk_tier
     FROM scored
