@@ -30,13 +30,17 @@ A high risk score indicates statistical anomalies, not proof of cheating.
 | Pandas | Data manipulation |
 | DuckDB | Analytical queries and risk scoring |
 | Parquet | Move-level data storage |
-| Plotly | Interactive dashboard |
+| Plotly | Interactive dashboard and charts |
+| Tkinter | Player lookup graphical interface |
 | HTML / CSS / JavaScript | Dashboard interface |
 
 ## Project Structure
 
 ```text
 chess-fraud-detection/
+│
+├── assets/
+│   └── player_lookup_preview.png
 │
 ├── data/
 │   ├── raw/                 # Downloaded PGN games
@@ -58,7 +62,7 @@ chess-fraud-detection/
 │   └── run_pipeline.py
 │
 ├── stockfish/               # Local Stockfish executable
-├── launch_lookup.bat
+├── launch_lookup.bat        # Player lookup launcher
 ├── requirements.txt
 └── README.md
 ```
@@ -165,6 +169,28 @@ The dashboard includes:
 
 Selecting a player highlights their data across the dashboard views.
 
+**Live Dashboard:** [Open Interactive Dashboard](https://totopalacios.github.io/chess-fraud-detection/reports/fraud_dashboard.html)
+
+## Player Lookup
+
+The project also includes a Windows launcher (`launch_lookup.bat`) for individual player analysis.
+
+![Player Lookup Preview](assets/player_lookup_preview.png)
+
+Users can:
+
+- Enter a Lichess username and select the number of games to analyze.
+- Fetch games and run local Stockfish evaluations.
+- Compare player metrics against baseline benchmarks.
+- View an individual risk score and performance summary.
+- Open the HTML dashboard or access player-specific diagnostic charts.
+
+The diagnostic window includes three views:
+
+- **Signature Quadrant:** Compares centipawn loss and move-time consistency.
+- **Move-Time:** Examines the distribution of decision times.
+- **Accuracy vs. Bracket:** Compares player accuracy against the corresponding rating benchmark.
+
 ## Validation
 
 The scoring pipeline calculates two reference error indicators:
@@ -213,6 +239,8 @@ The project also requires its input PGN datasets. The baseline script can collec
 
 ## Usage
 
+### Full Pipeline
+
 Run the complete pipeline:
 
 ```bash
@@ -221,13 +249,29 @@ python src/run_pipeline.py
 
 The pipeline executes each stage in order and stops if a script fails.
 
-To open the dashboard, open:
+### Interactive Dashboard
+
+To open the dashboard locally, open:
 
 ```text
 reports/fraud_dashboard.html
 ```
 
-The dashboard can also be hosted through GitHub Pages.
+The dashboard is also available online through GitHub Pages:
+
+[Open Interactive Dashboard](https://totopalacios.github.io/chess-fraud-detection/reports/fraud_dashboard.html)
+
+### Individual Player Analysis
+
+On Windows, run:
+
+```powershell
+.\launch_lookup.bat
+```
+
+Enter a Lichess username, select the number of games and click **Analyze**.
+
+The interface provides an individual player summary and access to diagnostic charts.
 
 ## Limitations
 
