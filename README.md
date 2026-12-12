@@ -35,10 +35,10 @@ The project uses two complementary approaches:
 | DuckDB | Analytical queries and risk scoring |
 | PyArrow | Parquet file support |
 | Matplotlib | Individual player charts |
-| Plotly | Interactive HTML dashboard |
+| Plotly | Offline interactive HTML dashboard |
 | Requests | Lichess API requests |
 | tqdm | Command-line progress indicators |
-| Tkinter | Individual player lookup interface |
+| Tkinter | Cross-platform individual player lookup interface |
 | HTML / CSS / JavaScript | Dashboard interface |
 
 ## Project Structure
@@ -52,7 +52,7 @@ chess-fraud-detection/
 │   └── reference/              # Baseline PGNs and statistics
 │
 ├── reports/
-│   └── fraud_dashboard.html    # Interactive dashboard
+│   └── fraud_dashboard.html    # Standalone offline interactive dashboard
 │
 ├── src/
 │   ├── 00_build_baseline.py
@@ -65,10 +65,11 @@ chess-fraud-detection/
 │   ├── player_window.py
 │   └── run_pipeline.py
 │
-├── stockfish/
-│   └── stockfish.exe
+├── stockfish/                  # Optional local Stockfish binary location
+│   └── stockfish.exe           # (or `stockfish` on macOS/Linux)
 │
-├── launch_lookup.bat
+├── .env.example                # Template for optional Lichess token and Stockfish path
+├── launch_lookup.bat           # Windows convenience launcher for player_window.py
 ├── requirements.txt
 └── README.md
 ```
@@ -83,12 +84,12 @@ The main pipeline consists of five sequential scripts, preceded by a separate ba
 
 Builds the statistical reference dataset used by the scoring system.
 
-- Analyzes **10,000+ Blitz and Rapid games** collected from Lichess tournaments and active players.
+- Collects **10,000 Blitz and Rapid games** (5,000 per time control) from Lichess tournaments and active players.
 - Filters games based on clock availability, player ratings, and eligible account titles.
-- Evaluates positions with Stockfish using a 12,000-node limit.
-- Calculates reference statistics by time control and Elo bracket, along with global benchmarks.
+- Evaluates positions with Stockfish using a 12,000-node limit, accounting for Fischer time-control increments and filtering out clock anomalies or missing timestamps.
+- Calculates and persists out-of-sample reference statistics by time control and Elo bracket (along with global benchmarks), including uncapped centipawn loss, capped centipawn loss (`capped_cp_loss`), Top-1 match rate, move time, and player-level move-time consistency (`time_cv`).
 
-The resulting statistics are stored in:
+The resulting files are stored in:
 
 - `data/reference/baseline_blitz_5k.pgn`
 - `data/reference/baseline_rapid_5k.pgn`
@@ -110,7 +111,7 @@ Uses account and rating-history indicators, including:
 - Highest recorded Elo.
 - Rating deviation and provisional status.
 - Number of games played.
-- Rating fluctuations over 30- and 90-day windows.
+- Directional rating gains (trough-to-peak) over 30- and 90-day windows.
 
 Candidates receive heuristic points based on these indicators. Accounts reaching the selection threshold are saved as `suspect_0`.
 
@@ -172,7 +173,7 @@ The first 10 plies of each game are excluded to reduce the influence of opening 
 |---|---|
 | Centipawn Loss | Difference between the best engine evaluation and the evaluation after the played move. |
 | Top-1 Match | Whether the played move matches Stockfish's first-choice move. |
-| Move Time | Time spent making the move, calculated from PGN clock annotations. |
+| Move Time | Elapsed seconds spent on the move, calculated from PGN clock annotations while accounting for Fischer time-control increments and filtering out clock anomalies or missing timestamps. |
 | Best CP | Engine evaluation of the position before the move. |
 | Player Elo | Rating of the player being analyzed. |
 | Opponent Elo | Rating of the opponent. |
@@ -190,7 +191,7 @@ The resulting move-level dataset is saved as:
 
 `03_risk_scoring.py`
 
-Uses DuckDB to aggregate move-level data, compare player behavior against the baseline, and calculate a composite risk score.
+Uses DuckDB to aggregate move-level data, compare player behavior against the out-of-sample baseline in `baseline_stats.json`, and calculate a composite risk score.
 
 Players are evaluated separately by speed and Elo bracket.
 
@@ -199,7 +200,7 @@ Players are evaluated separately by speed and Elo bracket.
 The script calculates:
 
 - Average centipawn loss.
-- Capped average centipawn loss.
+- Capped average centipawn loss (`capped_cp_loss`).
 - Top-1 engine agreement.
 - Top-1 agreement in selected critical positions.
 - Average move time.
@@ -209,9 +210,9 @@ The analysis requires at least 25 evaluated moves per player and speed category.
 
 **Selective engine-use indicators**
 
-The script also aggregates statistics at game level and identifies each player's three strongest games according to centipawn loss and Top-1 agreement.
+The script also aggregates statistics at game level and identifies each player's three strongest games according to centipawn loss and Top-1 agreement (`peak3_cp_loss` and `peak3_top1_pct`).
 
-These results are used to measure whether unusually strong engine agreement is concentrated in a small number of games rather than distributed consistently across the player's sample.
+Best-3 game Z-scores are adjusted for order-statistic bias so that measuring peak performance across a larger sample of games does not artificially inflate anomaly scores.
 
 **Statistical comparison**
 
@@ -219,10 +220,10 @@ Player metrics are compared against the corresponding control baseline using sta
 
 The scoring model considers four components:
 
-1. Overall accuracy deviations from the baseline.
+1. Overall accuracy deviations from the baseline (using synchronized `capped_cp_loss` benchmarks).
 2. Engine agreement in the three strongest games.
 3. Accuracy in selected critical positions.
-4. Unusually consistent move timing, with greater weight when accuracy indicators are also elevated.
+4. Unusually consistent move timing (compared against persisted out-of-sample `time_cv` benchmarks), with greater weight when accuracy indicators are also elevated.
 
 The resulting `fraud_risk_score` ranges from 0 to 100.
 
@@ -230,9 +231,9 @@ The resulting `fraud_risk_score` ranges from 0 to 100.
 
 | Risk Tier | Score |
 |---|---|
-| HIGH_RISK | 75–100 |
-| MODERATE_SUSPICION | 50–74.9 |
-| NORMAL | 0–49.9 |
+| HIGH_RISK | 75-100 |
+| MODERATE_SUSPICION | 50-74.9 |
+| NORMAL | 0-49.9 |
 
 These thresholds belong to the main batch scoring pipeline. The individual analysis tool uses a different moderate-suspicion threshold.
 
@@ -245,7 +246,7 @@ These thresholds belong to the main batch scoring pipeline. The individual analy
 
 `04_visualize_analysis.py`
 
-Generates an interactive HTML dashboard using Plotly, HTML, CSS, and JavaScript.
+Generates a standalone offline interactive HTML dashboard using Plotly, HTML, CSS, and JavaScript. Plotly is embedded directly inside the HTML file so the report renders without external CDN requests or internet access.
 
 The dashboard combines player-level rankings with move-level information to explore behavioral patterns and investigate individual profiles.
 
@@ -282,7 +283,7 @@ It combines two analysis methods.
 
 **Cross-sectional analysis**
 
-Compares the player's accuracy, engine agreement, critical-position performance, and move-time behavior against the population baseline in `baseline_stats.json`.
+Uses the same cross-sectional scoring methodology, sample caps, and Elo fallbacks as `03_risk_scoring.py` to compare the player's accuracy, engine agreement, critical-position performance, and move-time behavior against the population baseline in `baseline_stats.json`.
 
 **Self-baseline analysis**
 
@@ -305,9 +306,9 @@ The individual analyzer uses these risk thresholds:
 
 | Risk Tier | Score |
 |---|---|
-| HIGH_RISK | 75–100 |
-| MODERATE_SUSPICION | 45–74.9 |
-| NORMAL | 0–44.9 |
+| HIGH_RISK | 75-100 |
+| MODERATE_SUSPICION | 45-74.9 |
+| NORMAL | 0-44.9 |
 
 **Output:**
 
@@ -317,7 +318,7 @@ This file is separate from the main pipeline outputs.
 
 ### `player_window.py`
 
-Provides a Tkinter desktop interface for `check_player.py`.
+Provides a cross-platform (Windows, macOS, and Linux) Tkinter desktop interface for `check_player.py`.
 
 The application allows the user to:
 
@@ -325,7 +326,7 @@ The application allows the user to:
 - Select the number of games to analyze.
 - Run an individual analysis.
 - View the resulting risk indicators.
-- Open the main HTML dashboard.
+- Open the main HTML dashboard in the default browser (with a dynamic count of ranked profiles).
 - Explore individual player charts.
 
 **Available charts**
@@ -339,9 +340,9 @@ The desktop application is an additional investigation tool, not a replacement f
 
 ### `launch_lookup.bat`
 
-Windows launcher for the individual player interface.
+Windows-only convenience launcher for the individual player interface.
 
-It runs `src/player_window.py` using the project's virtual environment when available, falling back to the system Python installation otherwise.
+It runs `src/player_window.py` using the project's virtual environment when available, falling back to the system Python installation otherwise. On macOS and Linux, launch the app directly with `python src/player_window.py`.
 
 ## Validation
 
@@ -359,7 +360,7 @@ These indicators are calculated on profiles that meet the minimum evaluated-move
 Clone the repository:
 
 ```bash
-git clone https://github.com/TotoPalacios/chess-fraud-detection.git
+git clone [https://github.com/TotoPalacios/chess-fraud-detection.git](https://github.com/TotoPalacios/chess-fraud-detection.git)
 cd chess-fraud-detection
 ```
 
@@ -369,11 +370,16 @@ Create a virtual environment:
 python -m venv .venv
 ```
 
-Activate it on Windows PowerShell:
+Activate it:
 
-```powershell
-.venv\Scripts\Activate.ps1
-```
+- **Windows (PowerShell):**
+  ```powershell
+  .venv\Scripts\Activate.ps1
+  ```
+- **macOS / Linux:**
+  ```bash
+  source .venv/bin/activate
+  ```
 
 Install the Python dependencies:
 
@@ -395,39 +401,41 @@ requests
 tqdm
 ```
 
-Download the Stockfish executable and place it at:
-
-```text
-stockfish/stockfish.exe
-```
+Install Stockfish via your system package manager or download the binary for your operating system (see **Configuration** below).
 
 The project also requires access to the Lichess API for data collection and individual player analysis.
 
 ## Configuration
 
-### Lichess API Token
+Copy `.env.example` to `.env` in the project root to configure optional settings:
 
-A token is optional for the public API requests used by the project.
-
-If configured, the scripts read `LICHESS_TOKEN` from the environment or from a `.env` file in the project root.
-
-Example:
-
-```env
-LICHESS_TOKEN=your_token_here
+```bash
+cp .env.example .env
 ```
 
-Keep `.env` private and do not commit API tokens to the repository!!!
+```env
+LICHESS_TOKEN=
+STOCKFISH_PATH=
+```
+
+Keep `.env` private and never commit API tokens to the repository.
+
+### Lichess API Token
+
+A token is optional for the public API requests used by the project, though authenticating with a Personal Access Token provides higher rate limits.
+
+If configured, the scripts read `LICHESS_TOKEN` from the environment or from `.env` in the project root. Leave it blank to run anonymously.
 
 ### Stockfish
 
-The scripts expect the Stockfish executable at:
+The scripts resolve the Stockfish binary automatically across Windows, macOS, and Linux in the following order:
 
-```text
-stockfish/stockfish.exe
-```
+1. `STOCKFISH_PATH` from the environment or `.env` (supports absolute paths or paths relative to the project root).
+2. Project-local `stockfish/stockfish.exe` (Windows) or `stockfish/stockfish` (Windows, macOS, Linux).
+3. System `PATH` lookup (`stockfish` / `stockfish.exe`).
+4. Common Unix / macOS install locations (`/opt/homebrew/bin/stockfish`, `/usr/local/bin/stockfish`, `/usr/games/stockfish`, `/usr/bin/stockfish`).
 
-The baseline and feature-extraction scripts use a 12,000-node search limit. Engine configuration includes 4 threads and a 256 MB hash allocation where configured.
+The baseline and feature-extraction scripts use a 12,000-node search limit, configured with 4 threads and a 256 MB hash allocation where supported.
 
 ## Usage
 
@@ -451,15 +459,13 @@ python src/00_build_baseline.py --force
 python src/run_pipeline.py
 ```
 
-The runner executes the following scripts sequentially:
+`run_pipeline.py` sets the project root as its working directory automatically, so it can be launched from any location. It executes the following scripts sequentially using the active Python interpreter and stops if any step fails:
 
 1. `01a_fetch_suspects.py`
 2. `01b_fetch_cheaters.py`
 3. `02_extract_features.py`
 4. `03_risk_scoring.py`
 5. `04_visualize_analysis.py`
-
-It uses the same Python interpreter that launched the runner and stops if a script fails.
 
 ### 3. Run an individual player analysis
 
@@ -477,13 +483,13 @@ python src/check_player.py --user USERNAME --games 60 --recent-games 10 --min-hi
 
 ### 4. Open the desktop lookup interface
 
-On Windows, run:
+On Windows:
 
 ```bash
 launch_lookup.bat
 ```
 
-Alternatively:
+On Windows, macOS, or Linux:
 
 ```bash
 python src/player_window.py
@@ -497,20 +503,20 @@ Open:
 reports/fraud_dashboard.html
 ```
 
-The generated HTML file can also be hosted through GitHub Pages.
+The generated HTML file works offline out of the box and can also be hosted through GitHub Pages.
 
 ## Main Outputs
 
 | File | Description |
 |---|---|
-| `baseline_stats.json` | Population-level reference statistics |
+| `baseline_stats.json` | Population-level reference statistics (including `capped_cp_loss` and `time_cv`) |
 | `baseline_blitz_5k.pgn` | Cached Blitz baseline games |
 | `baseline_rapid_5k.pgn` | Cached Rapid baseline games |
 | `moves_dataset.parquet` | Extracted move-level features |
 | `scored_moves.parquet` | Move-level data enriched with baseline comparisons |
 | `player_risk_ranking.csv` | Main player risk ranking |
 | `custom_player_check.csv` | Individual player analysis results |
-| `fraud_dashboard.html` | Interactive dashboard |
+| `fraud_dashboard.html` | Standalone offline interactive dashboard |
 
 ## Limitations
 
@@ -522,7 +528,7 @@ The generated HTML file can also be hosted through GitHub Pages.
 - Playing strength, time control, rating differences, and game circumstances can affect engine agreement.
 - Move-time analysis depends on the availability and quality of PGN clock annotations.
 - Moves matching Stockfish's first choice are assigned zero centipawn loss directly, which can affect average loss calculations.
-- The main pipeline and individual analyzer use different scoring thresholds and implementations.
+- While the individual analyzer aligns its cross-sectional scoring with the main pipeline, it also blends in temporal self-baseline scores and uses a lower moderate-suspicion threshold (45 vs. 50).
 - Baseline benchmarks and scoring thresholds may require further calibration.
 - The dashboard's engine-signature regions are heuristic visual references, not statistically validated decision boundaries.
 
@@ -534,8 +540,8 @@ The project is complete and includes the full analysis workflow:
 - Statistical baseline construction.
 - Stockfish-based move feature extraction.
 - Cross-sectional risk scoring.
-- Interactive HTML dashboard.
+- Standalone offline interactive HTML dashboard.
 - Individual player analysis with temporal self-baseline detection.
-- Desktop interface for player investigation.
+- Cross-platform desktop interface for player investigation.
 
 **Disclaimer:** This project is an experimental statistical analysis tool for research and educational purposes. Its outputs should not be used as standalone evidence to accuse or classify individual players as cheaters.
