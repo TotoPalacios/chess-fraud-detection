@@ -8,6 +8,8 @@ A high risk score indicates statistical anomalies, not proof of cheating.
 
 ## Project Overview
 
+> **Technical Reference:** For the exact mathematical formulas, DuckDB aggregation logic, order-statistic adjustments, and end-to-end data-flow diagram, see [METHODOLOGY.md](METHODOLOGY.md).
+
 The project analyzes Blitz and Rapid games from Lichess using Stockfish to evaluate player decisions and measure behavioral patterns.
 
 It combines chess engine evaluations with statistical analysis to identify patterns that may be consistent with external engine assistance.
