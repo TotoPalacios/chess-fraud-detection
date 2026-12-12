@@ -3,8 +3,13 @@ import sys
 from pathlib import Path
 
 # resolve project root and source directory whether placed at project root or inside src/
-BASE_DIR = Path(__file__).resolve().parent
-SRC_DIR = BASE_DIR / "src" if (BASE_DIR / "src").exists() else BASE_DIR
+SCRIPT_DIR = Path(__file__).resolve().parent
+if SCRIPT_DIR.name == "src":
+    BASE_DIR = SCRIPT_DIR.parent
+    SRC_DIR = SCRIPT_DIR
+else:
+    BASE_DIR = SCRIPT_DIR
+    SRC_DIR = BASE_DIR / "src" if (BASE_DIR / "src").exists() else BASE_DIR
 
 SCRIPTS = [
     SRC_DIR / "01a_fetch_suspects.py",

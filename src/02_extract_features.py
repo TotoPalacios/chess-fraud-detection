@@ -1,7 +1,10 @@
 import os
 import re
+import sys
 import glob
+import math
 import time
+import shutil
 import threading
 import chess
 import chess.pgn
@@ -10,7 +13,6 @@ import pandas as pd
 from tqdm import tqdm
 from itertools import cycle
 
-ENGINE_PATH = r"stockfish\stockfish.exe"
 RAW_DIR = "data/raw"
 OUT_PATH = "data/processed/moves_dataset.parquet"
 
@@ -22,6 +24,95 @@ VALID_GROUPS = {"cheater_1", "suspect_0", "control_0", "legit"}
 
 MAX_GAMES_PER_FILE = 15     # 15 recent games per player (~400-500 moves) is plenty
 NODE_LIMIT = 12000          # fast chess.com-style review (~1.5ms per position)
+
+
+def _read_env_value(key: str, env_path: str) -> str:
+    """Read a single key from a .env file, handling BOM, export prefix, quotes, and inline comments."""
+    if not os.path.exists(env_path):
+        return ""
+    with open(env_path, "r", encoding="utf-8-sig") as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].strip()
+            if "=" not in line:
+                continue
+            k, val = line.split("=", 1)
+            if k.strip() != key:
+                continue
+            val = val.strip()
+            if val and val[0] in ('"', "'"):
+                quote = val[0]
+                end = val.find(quote, 1)
+                val = val[1:end] if end != -1 else val[1:]
+            else:
+                val = val.split("#", 1)[0].strip()
+            return val.strip()
+    return ""
+
+
+def resolve_stockfish_path(
+    env_path: str | None = None,
+    base_dir: str | None = None,
+    platform: str | None = None,
+) -> str:
+    """Locate the Stockfish executable across Windows, macOS, and Linux."""
+    project_root = base_dir or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    dot_env = env_path or os.path.join(project_root, ".env")
+    plat = platform or sys.platform
+
+    # 1. Explicit configuration via environment variable or .env
+    configured = os.getenv("STOCKFISH_PATH", "").strip().strip('"').strip("'")
+    if not configured:
+        configured = _read_env_value("STOCKFISH_PATH", dot_env)
+
+    if configured:
+        expanded = os.path.expanduser(configured)
+        candidate = expanded if os.path.isabs(expanded) else os.path.join(project_root, expanded)
+        if os.path.isfile(candidate):
+            return os.path.abspath(candidate)
+        raise FileNotFoundError(
+            f"Configured STOCKFISH_PATH not found: {candidate}. "
+            "Update STOCKFISH_PATH in your environment or .env file."
+        )
+
+    # 2. Project-local stockfish/ directory
+    searched = []
+    local_names = ("stockfish.exe", "stockfish") if plat.startswith("win") else ("stockfish",)
+    for name in local_names:
+        local_path = os.path.join(project_root, "stockfish", name)
+        searched.append(local_path)
+        if os.path.isfile(local_path):
+            return os.path.abspath(local_path)
+
+    # 3. System PATH lookup
+    which_names = ("stockfish.exe", "stockfish") if plat.startswith("win") else ("stockfish",)
+    for name in which_names:
+        found = shutil.which(name)
+        if found and os.path.isfile(found):
+            return os.path.abspath(found)
+
+    # 4. Common Unix / macOS install locations
+    if plat == "darwin":
+        os_candidates = ("/opt/homebrew/bin/stockfish", "/usr/local/bin/stockfish")
+    elif not plat.startswith("win"):
+        os_candidates = ("/usr/games/stockfish", "/usr/local/bin/stockfish", "/usr/bin/stockfish")
+    else:
+        os_candidates = ()
+
+    for path in os_candidates:
+        searched.append(path)
+        if os.path.isfile(path):
+            return os.path.abspath(path)
+
+    raise FileNotFoundError(
+        "Stockfish executable not found. Searched: "
+        + ", ".join(searched)
+        + " and system PATH. "
+        "Set STOCKFISH_PATH in your environment or .env file, or place the binary in the project's stockfish/ folder."
+    )
 
 
 # ------------------------------------------------------------------------------
@@ -101,6 +192,24 @@ def parse_clock(comment: str) -> float | None:
     return int(h) * 3600 + int(m) * 60 + float(s)
 
 
+_TC_INCREMENT_RE = re.compile(r"^(?:\d+/)?(\d+(?:\.\d+)?)\s*\+\s*(\d+(?:\.\d+)?)$")
+
+
+def parse_increment(time_control: str) -> float:
+    """Extract Fischer increment seconds from a PGN TimeControl string (e.g. '180+2' -> 2.0)."""
+    if time_control is None:
+        return 0.0
+    raw = str(time_control).strip()
+    if not raw or raw in ("-", "?", "*"):
+        return 0.0
+    first_period = raw.split(":", 1)[0].strip()
+    match = _TC_INCREMENT_RE.match(first_period)
+    if not match:
+        return 0.0
+    inc = float(match.group(2))
+    return inc if math.isfinite(inc) else 0.0
+
+
 def parse_speed(time_control: str) -> str:
     """classify game speed as 'blitz' or 'rapid' from base time control seconds."""
     if not time_control:
@@ -113,12 +222,13 @@ def parse_speed(time_control: str) -> str:
     return "blitz" if base_secs < 480 else "rapid"
 
 
-def parse_elo(val, default: int = 1500) -> int:
-    """safely parse player rating headers that may be '?' or missing."""
+def parse_elo(val) -> int | None:
+    """safely parse player rating headers, returning none if missing or invalid."""
     try:
-        return int(val)
+        elo = int(val)
+        return elo if elo > 0 else None
     except (ValueError, TypeError):
-        return default
+        return None
 
 
 def score_to_cp(score: chess.engine.PovScore, turn: chess.Color) -> int:
@@ -149,18 +259,19 @@ def analyze_pgn_file(filepath: str, engine: chess.engine.SimpleEngine) -> list[d
             black = game.headers.get("Black", "").lower()
             if target_user == white:
                 target_color = chess.WHITE
-                player_elo = parse_elo(game.headers.get("WhiteElo"), 1500)
-                opp_elo = parse_elo(game.headers.get("BlackElo"), 1500)
+                player_elo = parse_elo(game.headers.get("WhiteElo"))
+                opp_elo = parse_elo(game.headers.get("BlackElo"))
             elif target_user == black:
                 target_color = chess.BLACK
-                player_elo = parse_elo(game.headers.get("BlackElo"), 1500)
-                opp_elo = parse_elo(game.headers.get("WhiteElo"), 1500)
+                player_elo = parse_elo(game.headers.get("BlackElo"))
+                opp_elo = parse_elo(game.headers.get("WhiteElo"))
             else:
                 continue
 
             games_processed += 1
             game_id = game.headers.get("Site", "").split("/")[-1]
             time_control = game.headers.get("TimeControl", "")
+            increment = parse_increment(time_control)
             date_played = game.headers.get("UTCDate", "")
 
             board = game.board()
@@ -185,7 +296,7 @@ def analyze_pgn_file(filepath: str, engine: chess.engine.SimpleEngine) -> list[d
                 if turn == target_color:
                     move_time = None
                     if prev_clock is not None and clk is not None:
-                        move_time = round(max(0.0, prev_clock - clk), 2)
+                        move_time = round(max(0.0, prev_clock + increment - clk), 2)
 
                     if ply > 10 and clk is not None and move_time is not None:
                         info = engine.analyse(board, chess.engine.Limit(nodes=NODE_LIMIT))
@@ -246,8 +357,9 @@ def main():
         group_counts[grp] = group_counts.get(grp, 0) + 1
     print(f"[*] Discovered {len(pgn_files)} PGN files: {group_counts}")
 
-    print(f"[*] Starting Stockfish engine (lightweight {NODE_LIMIT:,}-node mode)...")
-    engine = chess.engine.SimpleEngine.popen_uci(ENGINE_PATH)
+    engine_path = resolve_stockfish_path()
+    print(f"[*] Starting Stockfish engine ({engine_path}, {NODE_LIMIT:,}-node mode)...")
+    engine = chess.engine.SimpleEngine.popen_uci(engine_path)
     engine.configure({"Threads": 4, "Hash": 256})
 
     all_rows = []

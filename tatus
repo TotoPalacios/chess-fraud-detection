@@ -1,0 +1,414 @@
+[1mdiff --git a/README.md b/README.md[m
+[1mindex 39f723d..6047db5 100644[m
+[1m--- a/README.md[m
+[1m+++ b/README.md[m
+[36m@@ -1,44 +1,37 @@[m
+ # Chess Fair Play Detection[m
+ [m
+[31m-A Python-based chess analytics project that identifies unusual playing patterns through Stockfish evaluations, move accuracy, and decision-time behavior.[m
+[32m+[m[32m**Work in Progress**[m
+ [m
+[31m-The system compares player performance against statistical benchmarks and assigns risk scores to highlight profiles that may require further review. It also includes an individual player analysis tool that compares recent behavior against the player's own historical performance.[m
+[32m+[m[32mA Python-based chess analytics project that identifies unusual playing patterns through engine evaluations, move accuracy and decision-time behavior.[m
+ [m
+[31m-A high risk score indicates statistical anomalies, not proof of cheating.[m
+[32m+[m[32mThe system compares player performance against statistical benchmarks and assigns a risk score to highlight profiles that may require further review.[m
+ [m
+ ## Project Overview[m
+ [m
+[31m-The project analyzes Blitz and Rapid games from Lichess using Stockfish to evaluate player decisions and measure behavioral patterns.[m
+[31m-[m
+[31m-It combines chess engine evaluations with statistical analysis to identify patterns that may be consistent with external engine assistance.[m
+[32m+[m[32mThe project analyzes Blitz and Rapid games using Stockfish to evaluate player decisions and measure behavioral patterns.[m
+ [m
+[31m-The analysis uses three player groups:[m
+[32m+[m[32mIt combines chess engine evaluations with statistical analysis to distinguish normal playing behavior from patterns that may indicate external engine assistance.[m
+ [m
+[31m-- **Control (`control_0`):** Established accounts selected as a reference for normal playing behavior. These accounts are not independently verified as legitimate.[m
+[31m-- **Suspects (`suspect_0`):** Active accounts selected through exploratory profile and rating-history heuristics. They are candidates for analysis, not confirmed cheaters.[m
+[31m-- **Confirmed reference cheaters (`cheater_1`):** Accounts identified through Lichess profile data as having been closed for Terms of Service violations.[m
+[32m+[m[32mThe analysis is organized around three player groups:[m
+ [m
+[31m-The project uses two complementary approaches:[m
+[32m+[m[32m- **Legitimate:** Control players used to establish normal performance benchmarks.[m
+[32m+[m[32m- **Suspects:** Active accounts selected for unusual rating or account-age patterns.[m
+[32m+[m[32m- **Cheaters:** Accounts previously closed for Terms of Service violations.[m
+ [m
+[31m-- **Cross-sectional analysis:** Compares a player's behavior against population-level benchmarks.[m
+[31m-- **Self-baseline analysis:** Compares a player's recent behavior against their own previous games.[m
+[32m+[m[32mA high risk score indicates statistical anomalies, not proof of cheating.[m
+ [m
+ ## Tech Stack[m
+ [m
+ | Technology | Purpose |[m
+ |---|---|[m
+[31m-| Python | Data collection, processing, and analysis |[m
+[31m-| python-chess | PGN parsing and chess position handling |[m
+[32m+[m[32m| Python | Data collection and processing |[m
+[32m+[m[32m| python-chess | PGN parsing and chess position analysis |[m
+ | Stockfish | Move evaluation and engine comparison |[m
+ | Pandas | Data manipulation |[m
+[31m-| NumPy | Numerical calculations |[m
+ | DuckDB | Analytical queries and risk scoring |[m
+[31m-| PyArrow | Parquet file support |[m
+[31m-| Matplotlib | Individual player charts |[m
+[31m-| Plotly | Interactive HTML dashboard |[m
+[31m-| Requests | Lichess API requests |[m
+[31m-| tqdm | Command-line progress indicators |[m
+[31m-| Tkinter | Individual player lookup interface |[m
+[32m+[m[32m| Parquet | Move-level data storage |[m
+[32m+[m[32m| Plotly | Interactive dashboard and charts |[m
+[32m+[m[32m| Tkinter | Player lookup graphical interface |[m
+ | HTML / CSS / JavaScript | Dashboard interface |[m
+ [m
+ ## Project Structure[m
+[36m@@ -46,13 +39,16 @@[m [mThe project uses two complementary approaches:[m
+ ```text[m
+ chess-fraud-detection/[m
+ │[m
+[32m+[m[32m├── assets/[m
+[32m+[m[32m│   └── player_lookup_preview.png[m
+[32m+[m[32m│[m
+ ├── data/[m
+[31m-│   ├── raw/                    # Downloaded PGN files[m
+[31m-│   ├── processed/              # Extracted features and rankings[m
+[31m-│   └── reference/              # Baseline PGNs and statistics[m
+[32m+[m[32m│   ├── raw/                 # Downloaded PGN games[m
+[32m+[m[32m│   ├── processed/           # Extracted features and rankings[m
+[32m+[m[32m│   └── reference/           # Baseline statistics[m
+ │[m
+ ├── reports/[m
+[31m-│   └── fraud_dashboard.html    # Interactive dashboard[m
+[32m+[m[32m│   └── fraud_dashboard.html # Interactive dashboard[m
+ │[m
+ ├── src/[m
+ │   ├── 00_build_baseline.py[m
+[36m@@ -65,295 +61,146 @@[m [mchess-fraud-detection/[m
+ │   ├── player_window.py[m
+ │   └── run_pipeline.py[m
+ │[m
+[31m-├── stockfish/[m
+[31m-│   └── stockfish.exe[m
+[31m-│[m
+[31m-├── launch_lookup.bat[m
+[32m+[m[32m├── stockfish/               # Local Stockfish executable[m
+[32m+[m[32m├── launch_lookup.bat        # Player lookup launcher[m
+ ├── requirements.txt[m
+ └── README.md[m
+ ```[m
+ [m
+[31m-## Data Pipeline[m
+[32m+[m[32m## Pipeline[m
+ [m
+[31m-The main pipeline consists of five sequential scripts, preceded by a separate baseline construction step.[m
+[32m+[m[32mThe project is organized into six main stages.[m
+ [m
+[31m-### 0. Baseline Construction[m
+[32m+[m[32m### 1. Baseline Construction[m
+ [m
+ `00_build_baseline.py`[m
+ [m
+[31m-Builds the statistical reference dataset used by the scoring system.[m
+[31m-[m
+[31m-- Collects Blitz and Rapid games from Lichess tournaments and active players.[m
+[31m-- Targets 5,000 games per speed category.[m
+[31m-- Filters games for clock availability, player ratings, and eligible account titles.[m
+[31m-- Evaluates positions with Stockfish using a 12,000-node limit.[m
+[31m-- Calculates reference statistics by speed and Elo bracket, as well as global speed-level benchmarks.[m
+[31m-[m
+[31m-The resulting statistics are stored in:[m
+[31m-[m
+[31m-- `data/reference/baseline_blitz_5k.pgn`[m
+[31m-- `data/reference/baseline_rapid_5k.pgn`[m
+[31m-- `data/reference/baseline_stats.json`[m
+[32m+[m[32mCollects legitimate Blitz and Rapid games from Lichess and evaluates them with Stockfish.[m
+ [m
+[31m-The script avoids rebuilding an existing baseline unless `--force` is supplied.[m
+[32m+[m[32m- Targets 5,000 games per time control.[m
+[32m+[m[32m- Filters players by rating and game eligibility.[m
+[32m+[m[32m- Builds reference statistics by speed and rating bracket.[m
+[32m+[m[32m- Saves the resulting benchmarks to `baseline_stats.json`.[m
+ [m
+[31m-### 1. Suspect and Control Collection[m
+[32m+[m[32m### 2. Suspect Collection[m
+ [m
+ `01a_fetch_suspects.py`[m
+ [m
+[31m-Collects active Lichess accounts and classifies them into suspect and control groups.[m
+[31m-[m
+[31m-**Suspect selection**[m
+[31m-[m
+[31m-Uses account and rating-history indicators, including:[m
+[31m-[m
+[31m-- Account age.[m
+[31m-- Highest recorded Elo.[m
+[31m-- Rating deviation and provisional status.[m
+[31m-- Number of games played.[m
+[31m-- Rating fluctuations over 30- and 90-day windows.[m
+[31m-[m
+[31m-Candidates receive heuristic points based on these indicators. Accounts reaching the selection threshold are saved as `suspect_0`.[m
+[31m-[m
+[31m-**Control selection**[m
+[31m-[m
+[31m-Selects established active accounts using criteria such as:[m
+[31m-[m
+[31m-- At least 25 total games.[m
+[31m-- Account age greater than 180 days.[m
+[31m-- Best Elo between 1,400 and 2,600.[m
+[31m-- Rating deviation below 100.[m
+[31m-- Non-provisional rating.[m
+[32m+[m[32mCollects active accounts using profile and rating-history signals.[m
+ [m
+[31m-The script targets 80 suspects and 100 controls.[m
+[32m+[m[32mMain filters include:[m
+ [m
+[31m-Selected players' recent Blitz and Rapid games are downloaded with clock annotations.[m
+[32m+[m[32m- Recently created accounts with high ratings.[m
+[32m+[m[32m- Significant rating increases over a short period.[m
+[32m+[m[32m- Existing legitimate control accounts for comparison.[m
+ [m
+[31m-**Output:**[m
+[31m-[m
+[31m-- `data/raw/suspect_0_{username}.pgn`[m
+[31m-- `data/raw/control_0_{username}.pgn`[m
+[31m-[m
+[31m-### 2. Confirmed Cheater Collection[m
+[32m+[m[32m### 3. Confirmed Cheater Collection[m
+ [m
+ `01b_fetch_cheaters.py`[m
+ [m
+[31m-Collects reference accounts identified by Lichess profile data as having Terms of Service violations.[m
+[31m-[m
+[31m-It uses a snowball collection approach:[m
+[31m-[m
+[31m-1. Reads existing PGN files in `data/raw/` to build a list of seed players.[m
+[31m-2. Extracts opponents from their recent games.[m
+[31m-3. Queries Lichess profile data in batches.[m
+[31m-4. Identifies accounts with `tosViolation = true` that are not disabled.[m
+[31m-5. Adds newly identified accounts to the search queue.[m
+[31m-6. Repeats the process until the target of 50 accounts is reached or the available search queue is exhausted.[m
+[32m+[m[32mCollects accounts previously identified and closed for Terms of Service violations.[m
+ [m
+[31m-The crawler examines up to 40 seed players and retrieves opponents from up to 100 recent games per seed. Profile requests are processed in batches of up to 300 users.[m
+[32m+[m[32mThese profiles provide a reference group for evaluating the scoring model.[m
+ [m
+[31m-Recent Blitz and Rapid games are then downloaded for each collected account.[m
+[31m-[m
+[31m-**Output:**[m
+[31m-[m
+[31m-- `data/raw/cheater_1_{username}.pgn`[m
+[31m-[m
+[31m-### 3. Feature Extraction[m
+[32m+[m[32m### 4. Feature Extraction[m
+ [m
+ `02_extract_features.py`[m
+ [m
+[31m-Processes the collected PGN files and evaluates individual player moves using Stockfish.[m
+[31m-[m
+[31m-The script scans the raw data directory recursively, identifies each player's group from the file name, and processes up to 15 games per PGN file.[m
+[32m+[m[32mProcesses PGN games and evaluates player decisions using Stockfish.[m
+ [m
+[31m-The first 10 plies of each game are excluded to reduce the influence of opening theory.[m
+[31m-[m
+[31m-**Extracted features**[m
+[32m+[m[32mThe extracted features include:[m
+ [m
+ | Feature | Description |[m
+ |---|---|[m
+[31m-| Centipawn Loss | Difference between the best engine evaluation and the evaluation after the played move. |[m
+[31m-| Top-1 Match | Whether the played move matches Stockfish's first-choice move. |[m
+[31m-| Move Time | Time spent making the move, calculated from PGN clock annotations. |[m
+[31m-| Best CP | Engine evaluation of the position before the move. |[m
+[31m-| Player Elo | Rating of the player being analyzed. |[m
+[31m-| Opponent Elo | Rating of the opponent. |[m
+[31m-| Speed | Blitz or Rapid classification based on the time control. |[m
+[31m-[m
+[31m-Stockfish uses a 12,000-node search limit.[m
+[31m-[m
+[31m-The extraction process evaluates the played move after the move has been made when it does not match the engine's first choice. Moves matching the first choice are assigned zero centipawn loss directly.[m
+[31m-[m
+[31m-The resulting move-level dataset is saved as:[m
+[32m+[m[32m| Centipawn Loss | Evaluation difference between the best move and the played move. |[m
+[32m+[m[32m| Move Time | Time spent making each move. |[m
+[32m+[m[32m| Top-1 Match | Whether the played move matches Stockfish's first choice. |[m
+[32m+[m[32m| Critical Top-1 | Top-1 accuracy in selected critical positions. |[m
+[32m+[m[32m| Average Move Time | Mean decision time across evaluated moves. |[m
+[32m+[m[32m| Time CV | Coefficient of variation of move times. |[m
+ [m
+[31m-- `data/processed/moves_dataset.parquet`[m
+[32m+[m[32mThe resulting move-level dataset is saved as `moves_dataset.parquet`.[m
+ [m
+[31m-### 4. Risk Scoring[m
+[32m+[m[32m### 5. Risk Scoring[m
+ [m
+ `03_risk_scoring.py`[m
+ [m
+[31m-Uses DuckDB to aggregate move-level data, compare player behavior against the baseline, and calculate a composite risk score.[m
+[32m+[m[32mUses DuckDB to aggregate player-level metrics and compare them against the baseline.[m
+ [m
+[31m-Players are evaluated separately by speed and Elo bracket.[m
+[32m+[m[32mPlayers are evaluated by speed and rating bracket.[m
+ [m
+[31m-**Feature aggregation**[m
+[32m+[m[32mThe scoring model combines:[m
+ [m
+[31m-The script calculates:[m
+[31m-[m
+[31m-- Average centipawn loss.[m
+[31m-- Capped average centipawn loss.[m
+[32m+[m[32m- Accuracy deviations from baseline.[m
+ - Top-1 engine agreement.[m
+[31m-- Top-1 agreement in selected critical positions.[m
+[31m-- Average move time.[m
+[31m-- Move-time coefficient of variation (`time_cv`).[m
+[31m-[m
+[31m-The analysis requires at least 25 evaluated moves per player and speed category.[m
+[31m-[m
+[31m-**Selective engine-use indicators**[m
+[32m+[m[32m- Consistency in move timing.[m
+[32m+[m[32m- Engine agreement in critical positions.[m
+ [m
+[31m-The script also aggregates statistics at game level and identifies each player's three strongest games according to centipawn loss and Top-1 agreement.[m
+[31m-[m
+[31m-These results are used to measure whether unusually strong engine agreement is concentrated in a small number of games rather than distributed consistently across the player's sample.[m
+[31m-[m
+[31m-**Statistical comparison**[m
+[31m-[m
+[31m-Player metrics are compared against the corresponding control baseline using standardized deviations (Z-scores).[m
+[31m-[m
+[31m-The scoring model considers four components:[m
+[31m-[m
+[31m-1. Overall accuracy deviations from the baseline.[m
+[31m-2. Engine agreement in the three strongest games.[m
+[31m-3. Accuracy in selected critical positions.[m
+[31m-4. Unusually consistent move timing, with greater weight when accuracy indicators are also elevated.[m
+[31m-[m
+[31m-The resulting `fraud_risk_score` ranges from 0 to 100.[m
+[32m+[m[32mEach eligible player receives a score between 0 and 100.[m
+ [m
+ **Risk tiers**[m
+ [m
+ | Risk Tier | Score |[m
+[31m-|---|---|[m
+[32m+[m[32m|---|---:|[m
+ | HIGH_RISK | 75–100 |[m
+[31m-| MODERATE_SUSPICION | 50–74.9 |[m
+[31m-| NORMAL | 0–49.9 |[m
+[32m+[m[32m| MODERATE_SUSPICION | 45–74.9 |[m
+[32m+[m[32m| NORMAL | 0–44.9 |[m
+ [m
+[31m-These thresholds belong to the main batch scoring pipeline. The individual analysis tool uses a different moderate-suspicion threshold.[m
+[32m+[m[32mA minimum of 25 evaluated moves is required for a player profile to receive a score.[m
+ [m
+[31m-**Outputs:**[m
+[32m+[m[32mThe outputs are:[m
+ [m
+[31m-- `data/processed/scored_moves.parquet`[m
+[31m-- `data/processed/player_risk_ranking.csv`[m
+[32m+[m[32m- `player_risk_ranking.csv`[m
+[32m+[m[32m- `scored_moves.parquet`[m
+ [m
+[31m-### 5. Interactive Dashboard[m
+[32m+[m[32m### 6. Interactive Dashboard[m
+ [m
+ `04_visualize_analysis.py`[m
+ [m
+[31m-Generates an interactive HTML dashboard using Plotly, HTML, CSS, and JavaScript.[m
+[31m-[m
+[31m-The dashboard combines player-level rankings with move-level information to explore behavioral patterns and investigate individual profiles.[m
+[31m-[m
+[31m-**Main dashboard views**[m
+[31m-[m
+[31m-- **Engine Signature Detection:** Compares centipawn loss and move-time consistency to visualize unusual combinations of accuracy and pacing.[m
+[31m-- **Move-Time Distribution:** Compares the move-time distributions of control and confirmed reference-cheater groups, with separate Blitz and Rapid views.[m
+[31m-- **Fraud Risk Score:** Displays risk-score distributions by player group and speed category.[m
+[31m-- **Game Accuracy:** Compares average game-level engine agreement across groups.[m
+[31m-[m
+[31m-**Interactive features**[m
+[31m-[m
+[31m-- Searchable and sortable player ranking.[m
+[31m-- Filters by player group, speed, and risk tier.[m
+[31m-- Player-level inspection.[m
+[31m-- Synchronized highlighting across charts.[m
+[31m-- Optional username masking.[m
+[31m-[m
+[31m-The dashboard uses deterministic SHA-256-based identifiers for its default masked view. This is an obfuscation feature, not secure anonymization.[m
+[31m-[m
+[31m-**Output:**[m
+[31m-[m
+[31m-- `reports/fraud_dashboard.html`[m
+[31m-[m
+[31m-## Individual Player Analysis[m
+[31m-[m
+[31m-The project also includes a separate tool for investigating individual Lichess accounts without modifying the main pipeline datasets.[m
+[31m-[m
+[31m-### `check_player.py`[m
+[31m-[m
+[31m-Downloads a player's recent games, evaluates their moves with Stockfish, and calculates individual risk indicators.[m
+[31m-[m
+[31m-It combines two analysis methods.[m
+[31m-[m
+[31m-**Cross-sectional analysis**[m
+[31m-[m
+[31m-Compares the player's accuracy, engine agreement, critical-position performance, and move-time behavior against the population baseline in `baseline_stats.json`.[m
+[31m-[m
+[31m-**Self-baseline analysis**[m
+[31m-[m
+[31m-Compares the player's recent performance against their own previous games, separately for Blitz and Rapid.[m
+[31m-[m
+[31m-The temporal analysis:[m
+[31m-[m
+[31m-- Separates historical games from recent games.[m
+[31m-- Requires a minimum historical and recent sample.[m
+[31m-- Uses historical medians and scaled Median Absolute Deviation (MAD) to measure deviations.[m
+[31m-- Evaluates changes in accuracy, critical-position performance, and move timing.[m
+[31m-- Applies sample-size weighting and practical-change requirements.[m
+[31m-- Reports insufficient history rather than generating a temporal score from an inadequate sample.[m
+[31m-[m
+[31m-By default, the temporal analysis requires at least 12 historical games and 6 recent games within a speed category.[m
+[32m+[m[32mGenerates `reports/fraud_dashboard.html` using Plotly.[m
+ [m
+[31m-When sufficient history is available, the final risk score can incorporate both the cross-sectional score and the temporal anomaly score.[m
+[32m+[m[32mThe dashboard includes:[m
+ [m
+[31m-The individual analyzer uses these risk thresholds:[m
+[32m+[m[32m- Player risk distribution.[m
+[32m+[m[32m- Accuracy and behavioral comparisons.[m
+[32m+[m[32m- Move-time patterns.[m
+[32m+[m[32m- Player-level investigation.[m
+[32m+[m[32m- Interactive ranking with search, sorting and filters.[m
+ [m
+[31m-| Risk Tier | Score |[m
+[31m-|---|---|[m
+[31m-| HIGH_RISK | 75–100 |[m
+[31m-| MODERATE_SUSPICION | 45–74.9 |[m
+[31m-| NORMAL | 0–44.9 |[m
+[31m-[m
+[31m-**Output:**[m
+[31m-[m
+[31m-- `data/processed/custom_player_check.csv`[m
+[31m-[m
+[31m-This file is separate from the main pipeline outputs.[m
+[32m+[m[32mSelecting a player highlights their data across the dashboard views.[m
+ [m
+[31m-### `player_window.py`[m
+[32m+[m[32m**Live Dashboard:** [Open Interactive Dashboard](https://totopalacios.github.io/chess-fraud-detection/reports/fraud_dashboard.html)[m
+ [m
+[31m-Provides a Tkinter desktop interface for `check_player.py`.[m
+[32m+[m[32m## Player Lookup[m
+ [m
+[31m-The application allows the user to:[m
+[32m+[m[32mThe project also includes a Windows launcher (`launch_lookup.bat`) for individual player analysis.[m
+ [m
+[31m-- Enter a Lichess username.[m
+[31m-- Select the number of games to analyze.[m
+[31m-- Run an individual analysis.[m
+[31m-- View the resulting risk indicators.[m
+[31m-- Open the main HTML dashboard.[m
+[31m-- Explore individual player charts.[m
+[32m+[m[32m![Player Lookup Preview](assets/player_lookup_preview.png)[m
+ [m
+[31m-**Available charts**[m
+[32m+[m[32mUsers can:[m
+ [m
+[31m-1. **Signature Quadrant:** Plots centipawn loss against move-time variation, with reference play

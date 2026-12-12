@@ -1,6 +1,8 @@
 import os
 import sys
 import threading
+import webbrowser
+from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, messagebox
 import numpy as np
@@ -37,6 +39,41 @@ TIER_COLORS = {
 }
 
 
+def get_platform_fonts(platform: str | None = None) -> tuple[str, str]:
+    """Return (ui_font, mono_font) appropriate for the current operating system."""
+    plat = platform or sys.platform
+    if plat.startswith("win"):
+        return "Segoe UI", "Consolas"
+    if plat == "darwin":
+        return "Helvetica Neue", "Menlo"
+    return "DejaVu Sans", "DejaVu Sans Mono"
+
+
+def get_dashboard_button_label(csv_path: str = RANKING_CSV) -> str:
+    """Return the dashboard button label with the live profile count from player_risk_ranking.csv."""
+    if os.path.exists(csv_path):
+        try:
+            with open(csv_path, "r", encoding="utf-8") as f:
+                row_count = sum(1 for line in f if line.strip()) - 1
+            if row_count > 0:
+                noun = "Profile" if row_count == 1 else "Profiles"
+                return f"Open HTML Dashboard ({row_count} {noun})"
+        except OSError:
+            pass
+    return "Open HTML Dashboard"
+
+
+def open_file_in_browser(file_path: str) -> bool:
+    """Open a local HTML file in the default browser across Windows, macOS, and Linux."""
+    if not os.path.exists(file_path):
+        return False
+    webbrowser.open(Path(file_path).resolve().as_uri())
+    return True
+
+
+UI_FONT, MONO_FONT = get_platform_fonts()
+
+
 class PlayerCheckerApp:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -52,8 +89,8 @@ class PlayerCheckerApp:
         style = ttk.Style()
         style.theme_use("clam")
         style.configure("Dark.TFrame", background=BG_COLOR)
-        style.configure("Title.TLabel", background=BG_COLOR, foreground=TEXT_PRIMARY, font=("Segoe UI", 14, "bold"))
-        style.configure("Sub.TLabel", background=BG_COLOR, foreground=TEXT_SECONDARY, font=("Segoe UI", 9))
+        style.configure("Title.TLabel", background=BG_COLOR, foreground=TEXT_PRIMARY, font=(UI_FONT, 14, "bold"))
+        style.configure("Sub.TLabel", background=BG_COLOR, foreground=TEXT_SECONDARY, font=(UI_FONT, 9))
         style.configure("TNotebook", background=BG_COLOR, borderwidth=0)
         style.configure("TNotebook.Tab", background=SEC_SURFACE, foreground=TEXT_SECONDARY, padding=[10, 4])
         style.map("TNotebook.Tab", background=[("selected", CARD_COLOR)], foreground=[("selected", TEXT_PRIMARY)])
@@ -72,7 +109,7 @@ class PlayerCheckerApp:
         form_frame = ttk.Frame(main_frame, style="Dark.TFrame")
         form_frame.pack(fill="x", pady=(0, 10))
 
-        tk.Label(form_frame, text="Lichess Username:", bg=BG_COLOR, fg=TEXT_PRIMARY, font=("Segoe UI", 10)).grid(
+        tk.Label(form_frame, text="Lichess Username:", bg=BG_COLOR, fg=TEXT_PRIMARY, font=(UI_FONT, 10)).grid(
             row=0, column=0, sticky="w", padx=(0, 8)
         )
         self.user_entry = tk.Entry(
@@ -85,12 +122,11 @@ class PlayerCheckerApp:
             highlightcolor=ACCENT_INTERACTION,
             highlightthickness=1,
             relief="flat",
-            font=("Segoe UI", 10)
+            font=(UI_FONT, 10)
         )
         self.user_entry.grid(row=0, column=1, padx=(0, 14), ipady=4)
-        self.user_entry.insert(0, "ericrosen")
 
-        tk.Label(form_frame, text="Games:", bg=BG_COLOR, fg=TEXT_PRIMARY, font=("Segoe UI", 10)).grid(
+        tk.Label(form_frame, text="Games:", bg=BG_COLOR, fg=TEXT_PRIMARY, font=(UI_FONT, 10)).grid(
             row=0, column=2, sticky="w", padx=(0, 6)
         )
         self.games_spin = tk.Spinbox(
@@ -105,7 +141,7 @@ class PlayerCheckerApp:
             highlightcolor=ACCENT_INTERACTION,
             highlightthickness=1,
             relief="flat",
-            font=("Segoe UI", 10)
+            font=(UI_FONT, 10)
         )
         self.games_spin.grid(row=0, column=3, padx=(0, 14), ipady=3)
         self.games_spin.delete(0, "end")
@@ -120,7 +156,7 @@ class PlayerCheckerApp:
             activebackground="#5A96CE",
             activeforeground=BG_COLOR,
             relief="flat",
-            font=("Segoe UI", 10, "bold"),
+            font=(UI_FONT, 10, "bold"),
             padx=14,
             pady=5,
             cursor="hand2"
@@ -128,7 +164,7 @@ class PlayerCheckerApp:
         self.run_btn.grid(row=0, column=4)
 
         self.status_var = tk.StringVar(value="Ready to analyze (30+ games recommended for Self-Baseline).")
-        tk.Label(main_frame, textvariable=self.status_var, bg=BG_COLOR, fg=ACCENT_INTERACTION, font=("Segoe UI", 9)).pack(
+        tk.Label(main_frame, textvariable=self.status_var, bg=BG_COLOR, fg=ACCENT_INTERACTION, font=(UI_FONT, 9)).pack(
             anchor="w", pady=(0, 10)
         )
 
@@ -143,7 +179,7 @@ class PlayerCheckerApp:
             fg=TEXT_PRIMARY,
             insertbackground=ACCENT_INTERACTION,
             relief="flat",
-            font=("Consolas", 9),
+            font=(MONO_FONT, 9),
             padx=12,
             pady=10,
             state="disabled"
@@ -163,14 +199,14 @@ class PlayerCheckerApp:
 
         tk.Button(
             bottom_frame,
-            text="Open HTML Dashboard (41 Profiles)",
+            text=get_dashboard_button_label(),
             command=self.open_dashboard_html,
             bg=SEC_SURFACE,
             fg=TEXT_PRIMARY,
             activebackground=BORDER_COLOR,
             activeforeground=TEXT_PRIMARY,
             relief="flat",
-            font=("Segoe UI", 9),
+            font=(UI_FONT, 9),
             padx=12,
             pady=5,
             cursor="hand2"
@@ -186,7 +222,7 @@ class PlayerCheckerApp:
             activeforeground=TEXT_PRIMARY,
             disabledforeground=TEXT_SECONDARY,
             relief="flat",
-            font=("Segoe UI", 9, "bold"),
+            font=(UI_FONT, 9, "bold"),
             padx=12,
             pady=5,
             cursor="hand2",
@@ -211,9 +247,7 @@ class PlayerCheckerApp:
         self.result_box.config(state="disabled")
 
     def open_dashboard_html(self):
-        if os.path.exists(DASHBOARD_HTML):
-            os.startfile(DASHBOARD_HTML)
-        else:
+        if not open_file_in_browser(DASHBOARD_HTML):
             messagebox.showwarning("File Not Found", f"Could not find {DASHBOARD_HTML}")
 
     def _style_axis(self, ax):
@@ -639,12 +673,9 @@ class PlayerCheckerApp:
 
     def _run_worker(self, username: str, games: int):
         try:
-            engine_full_path = os.path.join(BASE_DIR, cp.ENGINE_PATH)
+            engine_full_path = cp.resolve_stockfish_path()
             baseline_full_path = os.path.join(BASE_DIR, cp.BASELINE_JSON)
             out_csv_full_path = os.path.join(BASE_DIR, cp.OUT_CUSTOM_CSV)
-
-            if not os.path.exists(engine_full_path):
-                raise FileNotFoundError(f"Stockfish binary not found at: {engine_full_path}")
 
             pgn_text = cp.fetch_player_pgn(username, games)
             if not pgn_text.strip():

@@ -1,7 +1,10 @@
 import os
 import re
 import io
+import sys
+import math
 import json
+import shutil
 import argparse
 import requests
 import chess
@@ -11,18 +14,148 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-ENGINE_PATH = r"stockfish\stockfish.exe"
 BASELINE_JSON = "data/reference/baseline_stats.json"
 OUT_CUSTOM_CSV = "data/processed/custom_player_check.csv"
 
 CLK_REGEX = re.compile(r"\[%clk\s+(\d+):(\d+):(\d+(?:\.\d+)?)\]")
 NODE_LIMIT = 12000
+CP_LOSS_CAP = 150.0
+MIN_EVALUATED_MOVES = 25
+MAX_EFF_MOVES = 120
+MAX_PEAK3_MOVES = 60.0
 MIN_HISTORY_GAMES = 12
 MIN_RECENT_GAMES = 6
 DEFAULT_RECENT_WINDOW = 10
 
+
+def _read_env_value(key: str, env_path: str) -> str:
+    """Read a single key from a .env file, handling BOM, export prefix, quotes, and inline comments."""
+    if not os.path.exists(env_path):
+        return ""
+    with open(env_path, "r", encoding="utf-8-sig") as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].strip()
+            if "=" not in line:
+                continue
+            k, val = line.split("=", 1)
+            if k.strip() != key:
+                continue
+            val = val.strip()
+            if val and val[0] in ('"', "'"):
+                quote = val[0]
+                end = val.find(quote, 1)
+                val = val[1:end] if end != -1 else val[1:]
+            else:
+                val = val.split("#", 1)[0].strip()
+            return val.strip()
+    return ""
+
+
+def resolve_stockfish_path(
+    env_path: str | None = None,
+    base_dir: str | None = None,
+    platform: str | None = None,
+) -> str:
+    """Locate the Stockfish executable across Windows, macOS, and Linux."""
+    project_root = base_dir or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    dot_env = env_path or os.path.join(project_root, ".env")
+    plat = platform or sys.platform
+
+    # 1. Explicit configuration via environment variable or .env
+    configured = os.getenv("STOCKFISH_PATH", "").strip().strip('"').strip("'")
+    if not configured:
+        configured = _read_env_value("STOCKFISH_PATH", dot_env)
+
+    if configured:
+        expanded = os.path.expanduser(configured)
+        candidate = expanded if os.path.isabs(expanded) else os.path.join(project_root, expanded)
+        if os.path.isfile(candidate):
+            return os.path.abspath(candidate)
+        raise FileNotFoundError(
+            f"Configured STOCKFISH_PATH not found: {candidate}. "
+            "Update STOCKFISH_PATH in your environment or .env file."
+        )
+
+    # 2. Project-local stockfish/ directory
+    searched = []
+    local_names = ("stockfish.exe", "stockfish") if plat.startswith("win") else ("stockfish",)
+    for name in local_names:
+        local_path = os.path.join(project_root, "stockfish", name)
+        searched.append(local_path)
+        if os.path.isfile(local_path):
+            return os.path.abspath(local_path)
+
+    # 3. System PATH lookup
+    which_names = ("stockfish.exe", "stockfish") if plat.startswith("win") else ("stockfish",)
+    for name in which_names:
+        found = shutil.which(name)
+        if found and os.path.isfile(found):
+            return os.path.abspath(found)
+
+    # 4. Common Unix / macOS install locations
+    if plat == "darwin":
+        os_candidates = ("/opt/homebrew/bin/stockfish", "/usr/local/bin/stockfish")
+    elif not plat.startswith("win"):
+        os_candidates = ("/usr/games/stockfish", "/usr/local/bin/stockfish", "/usr/bin/stockfish")
+    else:
+        os_candidates = ()
+
+    for path in os_candidates:
+        searched.append(path)
+        if os.path.isfile(path):
+            return os.path.abspath(path)
+
+    raise FileNotFoundError(
+        "Stockfish executable not found. Searched: "
+        + ", ".join(searched)
+        + " and system PATH. "
+        "Set STOCKFISH_PATH in your environment or .env file, or place the binary in the project's stockfish/ folder."
+    )
+
+
+def load_lichess_token(env_path: str | None = None) -> str:
+    """Read LICHESS_TOKEN from environment or project-root .env file."""
+    token = os.getenv("LICHESS_TOKEN", "").strip().strip('"').strip("'")
+    if token:
+        return token
+
+    if env_path is None:
+        env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+
+    if not os.path.exists(env_path):
+        return ""
+
+    with open(env_path, "r", encoding="utf-8-sig") as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].strip()
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            if key.strip() != "LICHESS_TOKEN":
+                continue
+            val = val.strip()
+            if val and val[0] in ('"', "'"):
+                quote = val[0]
+                end = val.find(quote, 1)
+                val = val[1:end] if end != -1 else val[1:]
+            else:
+                val = val.split("#", 1)[0].strip()
+            return val.strip()
+    return ""
+
+
+LICHESS_TOKEN = load_lichess_token()
 HEADERS = {
-    "User-Agent": "ChessFairPlayResearch/1.0 (https://github.com/TotoPalacios/chess-fraud-detection)"
+    "User-Agent": "ChessFairPlayResearch/1.0 (https://github.com/TotoPalacios/chess-fraud-detection)",
+    **({"Authorization": f"Bearer {LICHESS_TOKEN}"} if LICHESS_TOKEN else {}),
 }
 
 
@@ -32,6 +165,33 @@ def parse_clock(comment: str) -> float | None:
         return None
     h, m, s = match.groups()
     return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+_TC_INCREMENT_RE = re.compile(r"^(?:\d+/)?(\d+(?:\.\d+)?)\s*\+\s*(\d+(?:\.\d+)?)$")
+
+
+def parse_increment(time_control: str) -> float:
+    """Extract Fischer increment seconds from a PGN TimeControl string (e.g. '180+2' -> 2.0)."""
+    if time_control is None:
+        return 0.0
+    raw = str(time_control).strip()
+    if not raw or raw in ("-", "?", "*"):
+        return 0.0
+    first_period = raw.split(":", 1)[0].strip()
+    match = _TC_INCREMENT_RE.match(first_period)
+    if not match:
+        return 0.0
+    inc = float(match.group(2))
+    return inc if math.isfinite(inc) else 0.0
+
+
+def parse_elo(val) -> int | None:
+    """safely parse player rating headers, returning none if missing or invalid."""
+    try:
+        elo = int(val)
+        return elo if elo > 0 else None
+    except (ValueError, TypeError):
+        return None
 
 
 def score_to_cp(score: chess.engine.PovScore, turn: chess.Color) -> int:
@@ -76,12 +236,12 @@ def extract_player_moves(pgn_text: str, username: str, max_games: int, engine: c
         black = game.headers.get("Black", "").lower()
         if target_user == white:
             target_color = chess.WHITE
-            player_elo = int(game.headers.get("WhiteElo", 1500))
-            opp_elo = int(game.headers.get("BlackElo", 1500))
+            player_elo = parse_elo(game.headers.get("WhiteElo"))
+            opp_elo = parse_elo(game.headers.get("BlackElo"))
         elif target_user == black:
             target_color = chess.BLACK
-            player_elo = int(game.headers.get("BlackElo", 1500))
-            opp_elo = int(game.headers.get("WhiteElo", 1500))
+            player_elo = parse_elo(game.headers.get("BlackElo"))
+            opp_elo = parse_elo(game.headers.get("WhiteElo"))
         else:
             continue
 
@@ -90,6 +250,7 @@ def extract_player_moves(pgn_text: str, username: str, max_games: int, engine: c
         games_processed += 1
         game_id = game.headers.get("Site", "").split("/")[-1]
         time_control = game.headers.get("TimeControl", "")
+        increment = parse_increment(time_control)
         date_played = game.headers.get("UTCDate", "")
         utc_time = game.headers.get("UTCTime", "")
 
@@ -115,7 +276,7 @@ def extract_player_moves(pgn_text: str, username: str, max_games: int, engine: c
             if turn == target_color:
                 move_time = None
                 if prev_clock is not None and clk is not None:
-                    move_time = round(max(0.0, prev_clock - clk), 2)
+                    move_time = round(max(0.0, prev_clock + increment - clk), 2)
 
                 if ply > 10 and clk is not None and move_time is not None:
                     info = engine.analyse(board, chess.engine.Limit(nodes=NODE_LIMIT))
@@ -169,48 +330,127 @@ def load_baseline_df(json_path: str) -> pd.DataFrame:
 
     control_benchmarks = payload.get("benchmarks", {}).get("control_0", {})
     rows = []
+    missing_capped = False
+    missing_time_cv = False
     for speed, brackets in control_benchmarks.items():
         for bracket, metrics in brackets.items():
+            if "capped_cp_loss_mean" not in metrics or "capped_cp_loss_std" not in metrics:
+                missing_capped = True
+            if "time_cv_mean" not in metrics or "time_cv_std" not in metrics:
+                missing_time_cv = True
+            capped_mean = metrics.get("capped_cp_loss_mean", metrics["cp_loss_mean"])
+            capped_std = metrics.get("capped_cp_loss_std", metrics["cp_loss_std"])
             rows.append({
                 "speed": speed,
                 "elo_bracket": bracket,
                 "ref_cp_loss_mean": metrics["cp_loss_mean"],
                 "ref_cp_loss_std": max(metrics["cp_loss_std"], 1.0),
+                "ref_capped_cp_loss_mean": capped_mean,
+                "ref_capped_cp_loss_std": max(capped_std, 1.0),
                 "ref_top1_mean": metrics["top1_mean"],
                 "ref_top1_std": max(metrics["top1_std"], 0.05),
                 "ref_time_mean": metrics["move_time_mean"],
                 "ref_time_std": max(metrics["move_time_std"], 0.5),
+                "ref_time_cv_mean": metrics.get("time_cv_mean", 1.15),
+                "ref_time_cv_std": max(metrics.get("time_cv_std", 0.25), 0.15),
             })
+    if missing_capped:
+        print("[!] Warning: baseline_stats.json lacks capped_cp_loss stats; falling back to uncapped values. Rebuild with 00_build_baseline.py --force.")
+    if missing_time_cv:
+        print("[!] Warning: baseline_stats.json lacks time_cv stats; falling back to fixed defaults (1.15 / 0.25). Rebuild with 00_build_baseline.py --force.")
     return pd.DataFrame(rows)
 
 
+def _compute_peak3_metrics(
+    games_df: pd.DataFrame,
+    fallback_capped_cp: float,
+    fallback_top1_pct: float,
+    fallback_moves: int,
+) -> dict:
+    """select up to 3 strongest games (min 10 moves) matching 03_risk_scoring.py."""
+    eligible = games_df[games_df["game_moves"] >= 10]
+    n_elig = int(len(eligible))
+    if n_elig == 0:
+        return {
+            "peak3_cp_loss": float(fallback_capped_cp),
+            "peak3_top1_pct": float(fallback_top1_pct),
+            "peak3_games": 0,
+            "eligible_games": 0,
+            "peak3_moves": int(fallback_moves),
+        }
+
+    top3 = eligible.sort_values(
+        by=["game_capped_cp_loss", "game_top1_pct"],
+        ascending=[True, False],
+    ).head(3)
+    return {
+        "peak3_cp_loss": float(top3["game_capped_cp_loss"].mean()),
+        "peak3_top1_pct": float(top3["game_top1_pct"].mean()),
+        "peak3_games": int(len(top3)),
+        "eligible_games": n_elig,
+        "peak3_moves": int(top3["game_moves"].sum()),
+    }
+
+
 def _compute_cs_score(
-    avg_cp_loss: float,
+    avg_capped_cp_loss: float,
     top1_pct: float,
     critical_top1_pct: float | None,
     time_cv: float | None,
     moves_analyzed: int,
-    exp_cp_loss: float,
-    exp_cp_loss_std: float,
+    exp_capped_cp_loss: float,
+    exp_capped_cp_loss_std: float,
     exp_top1: float,
     exp_top1_std: float,
+    exp_time_cv: float = 1.15,
+    exp_time_cv_std: float = 0.25,
+    peak3_cp_loss: float | None = None,
+    peak3_top1_pct: float | None = None,
+    peak3_games: int = 0,
+    eligible_games: int = 0,
+    peak3_moves: int | None = None,
 ) -> tuple[float, float, float, float]:
-    """compute cross-sectional peer comparison score and components."""
-    n_eff = max(int(moves_analyzed), 1)
-    se_cp = exp_cp_loss_std / np.sqrt(n_eff) if exp_cp_loss_std > 0 else 1.0
+    """compute cross-sectional peer comparison score aligned with 03_risk_scoring.py."""
+    n_eff = min(max(int(moves_analyzed), 1), MAX_EFF_MOVES)
+    se_cp = exp_capped_cp_loss_std / np.sqrt(n_eff) if exp_capped_cp_loss_std > 0 else 1.0
     se_top1 = exp_top1_std / np.sqrt(n_eff) if exp_top1_std > 0 else 0.05
 
-    z_accuracy_cp = round((exp_cp_loss - avg_cp_loss) / se_cp, 2)
+    z_accuracy_cp = round((exp_capped_cp_loss - avg_capped_cp_loss) / se_cp, 2)
     z_top1_match = round(((top1_pct / 100.0) - exp_top1) / se_top1, 2)
-    cv_val = 1.15 if time_cv is None or np.isnan(time_cv) else float(time_cv)
-    robotic_pacing = round(max(0.0, (1.15 - cv_val) * 10.0), 2)
+
+    p3_cp = avg_capped_cp_loss if peak3_cp_loss is None else float(peak3_cp_loss)
+    p3_top1 = top1_pct if peak3_top1_pct is None else float(peak3_top1_pct)
+    p3_n = min(max(int(moves_analyzed if peak3_moves is None else peak3_moves), 1), MAX_PEAK3_MOVES)
+    se_peak_cp = exp_capped_cp_loss_std / np.sqrt(p3_n) if exp_capped_cp_loss_std > 0 else 1.0
+    se_peak_top1 = exp_top1_std / np.sqrt(p3_n) if exp_top1_std > 0 else 0.05
+
+    if eligible_games > peak3_games and peak3_games > 0:
+        order_bias = (
+            np.sqrt(peak3_games)
+            - 1.05
+            - np.sqrt(np.log(eligible_games / peak3_games))
+            - ((eligible_games - peak3_games) / (eligible_games - peak3_games + 0.5))
+        )
+    else:
+        order_bias = 0.0
+
+    z_peak_cp = round(((exp_capped_cp_loss - p3_cp) / se_peak_cp) - order_bias, 2)
+    z_peak_top1 = round((((p3_top1 / 100.0) - exp_top1) / se_peak_top1) - order_bias, 2)
+
+    cv_val = exp_time_cv if time_cv is None or np.isnan(time_cv) else float(time_cv)
+    cv_std = max(float(exp_time_cv_std), 0.15)
+    robotic_pacing = round(float(np.clip(((exp_time_cv - cv_val) / cv_std) * 3.0, 0.0, 10.0)), 2)
 
     crit_val = top1_pct if critical_top1_pct is None or np.isnan(critical_top1_pct) else float(critical_top1_pct)
+    pacing_weight = 2.0 if (z_accuracy_cp > 0.5 or z_peak_cp > 1.0) else 0.4
+
     raw_cs = (
         (max(0.0, z_accuracy_cp) * 4.5)
         + (max(0.0, z_top1_match) * 4.5)
-        + (robotic_pacing * 4.0)
-        + (max(0.0, crit_val - (exp_top1 * 100.0)) * 0.8)
+        + (max(0.0, z_peak_cp) * 2.5)
+        + (max(0.0, z_peak_top1) * 2.5)
+        + (max(0.0, crit_val - (exp_top1 * 100.0)) * 0.9)
+        + (robotic_pacing * pacing_weight)
     )
     cs_score = round(float(np.clip(raw_cs, 0.0, 100.0)), 1)
     return cs_score, z_accuracy_cp, z_top1_match, robotic_pacing
@@ -276,8 +516,11 @@ def _evaluate_self_baseline(
     def _period_summary(sub: pd.DataFrame) -> dict:
         w = sub["game_moves"].clip(lower=1)
         avg_cp = float(np.average(sub["game_cp_loss"], weights=w))
+        avg_capped_cp = float(np.average(sub["game_capped_cp_loss"], weights=w))
         top1 = float(np.average(sub["game_top1_pct"], weights=w))
         avg_t = float(np.average(sub["game_avg_move_time"], weights=w))
+        exp_t_cv = float(np.average(sub["exp_time_cv"], weights=w))
+        exp_t_cv_std = float(np.average(sub["exp_time_cv_std"], weights=w))
 
         crit_sub = sub.dropna(subset=["game_critical_top1_pct", "game_critical_moves"])
         if not crit_sub.empty and crit_sub["game_critical_moves"].sum() > 0:
@@ -288,13 +531,14 @@ def _evaluate_self_baseline(
         cv_sub = sub.dropna(subset=["game_time_cv"])
         if not cv_sub.empty:
             t_cv = float(np.average(cv_sub["game_time_cv"], weights=cv_sub["game_moves"].clip(lower=1)))
-            rob = round(max(0.0, (1.15 - t_cv) * 10.0), 2)
+            rob = round(float(np.clip(((exp_t_cv - t_cv) / max(exp_t_cv_std, 0.15)) * 3.0, 0.0, 10.0)), 2)
         else:
             t_cv = np.nan
             rob = 0.0
 
         return {
             "avg_cp_loss": round(avg_cp, 2),
+            "avg_capped_cp_loss": round(avg_capped_cp, 2),
             "top1_pct": round(top1, 2),
             "critical_top1_pct": round(crit_top1, 2) if not np.isnan(crit_top1) else np.nan,
             "avg_move_time": round(avg_t, 2),
@@ -303,8 +547,12 @@ def _evaluate_self_baseline(
             "moves_analyzed": int(sub["game_moves"].sum()),
             "exp_cp_loss": float(np.average(sub["exp_cp_loss"], weights=w)),
             "exp_cp_loss_std": float(np.average(sub["exp_cp_loss_std"], weights=w)),
+            "exp_capped_cp_loss": float(np.average(sub["exp_capped_cp_loss"], weights=w)),
+            "exp_capped_cp_loss_std": float(np.average(sub["exp_capped_cp_loss_std"], weights=w)),
             "exp_top1": float(np.average(sub["exp_top1"], weights=w)),
             "exp_top1_std": float(np.average(sub["exp_top1_std"], weights=w)),
+            "exp_time_cv": exp_t_cv,
+            "exp_time_cv_std": exp_t_cv_std,
         }
 
     h_sum = _period_summary(hist_df)
@@ -384,16 +632,29 @@ def _evaluate_self_baseline(
         and practical_accuracy_jump
     )
 
+    rec_peak3 = _compute_peak3_metrics(
+        rec_df,
+        fallback_capped_cp=r_sum["avg_capped_cp_loss"],
+        fallback_top1_pct=r_sum["top1_pct"],
+        fallback_moves=r_sum["moves_analyzed"],
+    )
     recent_cs_score, _, _, _ = _compute_cs_score(
-        avg_cp_loss=r_sum["avg_cp_loss"],
+        avg_capped_cp_loss=r_sum["avg_capped_cp_loss"],
         top1_pct=r_sum["top1_pct"],
         critical_top1_pct=r_sum["critical_top1_pct"],
         time_cv=r_sum["time_cv"],
         moves_analyzed=r_sum["moves_analyzed"],
-        exp_cp_loss=r_sum["exp_cp_loss"],
-        exp_cp_loss_std=r_sum["exp_cp_loss_std"],
+        exp_capped_cp_loss=r_sum["exp_capped_cp_loss"],
+        exp_capped_cp_loss_std=r_sum["exp_capped_cp_loss_std"],
         exp_top1=r_sum["exp_top1"],
         exp_top1_std=r_sum["exp_top1_std"],
+        exp_time_cv=r_sum["exp_time_cv"],
+        exp_time_cv_std=r_sum["exp_time_cv_std"],
+        peak3_cp_loss=rec_peak3["peak3_cp_loss"],
+        peak3_top1_pct=rec_peak3["peak3_top1_pct"],
+        peak3_games=rec_peak3["peak3_games"],
+        eligible_games=rec_peak3["eligible_games"],
+        peak3_moves=rec_peak3["peak3_moves"],
     )
 
     return {
@@ -433,18 +694,20 @@ def score_custom_moves(
     con.register("baseline_ref", baseline_df)
 
     # Single DuckDB pass: enrich against baseline_stats.json and summarize per game in chronological order
-    game_level_query = """
+    game_level_query = f"""
     WITH enriched AS (
         SELECT
             m.*,
+            LEAST(cp_loss, {CP_LOSS_CAP}) AS capped_cp_loss,
             CASE
                 WHEN TRY_CAST(SPLIT_PART(CAST(time_control AS VARCHAR), '+', 1) AS INTEGER) < 480 THEN 'blitz'
                 ELSE 'rapid'
             END AS speed,
             CASE
-                WHEN player_elo < 1600 THEN 'under_1600'
-                WHEN player_elo < 1900 THEN '1600_1899'
-                WHEN player_elo < 2200 THEN '1900_2199'
+                WHEN TRY_CAST(player_elo AS INTEGER) IS NULL THEN 'global'
+                WHEN TRY_CAST(player_elo AS INTEGER) < 1600 THEN 'under_1600'
+                WHEN TRY_CAST(player_elo AS INTEGER) < 1900 THEN '1600_1899'
+                WHEN TRY_CAST(player_elo AS INTEGER) < 2200 THEN '1900_2199'
                 ELSE '2200_plus'
             END AS elo_bracket
         FROM moves_df m
@@ -454,8 +717,12 @@ def score_custom_moves(
             e.*,
             COALESCE(r_exact.ref_cp_loss_mean, r_glob.ref_cp_loss_mean) AS ref_cp_loss_mean,
             COALESCE(r_exact.ref_cp_loss_std, r_glob.ref_cp_loss_std)   AS ref_cp_loss_std,
+            COALESCE(r_exact.ref_capped_cp_loss_mean, r_glob.ref_capped_cp_loss_mean) AS ref_capped_cp_loss_mean,
+            COALESCE(r_exact.ref_capped_cp_loss_std, r_glob.ref_capped_cp_loss_std)   AS ref_capped_cp_loss_std,
             COALESCE(r_exact.ref_top1_mean, r_glob.ref_top1_mean)       AS ref_top1_mean,
-            COALESCE(r_exact.ref_top1_std, r_glob.ref_top1_std)         AS ref_top1_std
+            COALESCE(r_exact.ref_top1_std, r_glob.ref_top1_std)         AS ref_top1_std,
+            COALESCE(r_exact.ref_time_cv_mean, r_glob.ref_time_cv_mean) AS ref_time_cv_mean,
+            COALESCE(r_exact.ref_time_cv_std, r_glob.ref_time_cv_std)   AS ref_time_cv_std
         FROM enriched e
         LEFT JOIN baseline_ref r_exact
             ON e.speed = r_exact.speed AND e.elo_bracket = r_exact.elo_bracket
@@ -468,9 +735,10 @@ def score_custom_moves(
         game_id,
         MIN(api_order) AS api_order,
         MIN(date) AS date,
-        MAX(player_elo) AS game_elo,
+        MAX(TRY_CAST(player_elo AS INTEGER)) AS game_elo,
         COUNT(*) AS game_moves,
         AVG(cp_loss) AS game_cp_loss,
+        AVG(capped_cp_loss) AS game_capped_cp_loss,
         AVG(top1_match) * 100.0 AS game_top1_pct,
         COUNT(CASE WHEN ABS(best_cp) <= 150 AND move_number > 12 THEN 1 END) AS game_critical_moves,
         AVG(CASE WHEN ABS(best_cp) <= 150 AND move_number > 12 THEN top1_match END) * 100.0 AS game_critical_top1_pct,
@@ -478,26 +746,32 @@ def score_custom_moves(
         STDDEV_SAMP(move_time) / NULLIF(AVG(move_time), 0) AS game_time_cv,
         AVG(ref_cp_loss_mean) AS exp_cp_loss,
         AVG(ref_cp_loss_std) AS exp_cp_loss_std,
+        AVG(ref_capped_cp_loss_mean) AS exp_capped_cp_loss,
+        AVG(ref_capped_cp_loss_std) AS exp_capped_cp_loss_std,
         AVG(ref_top1_mean) AS exp_top1,
-        AVG(ref_top1_std) AS exp_top1_std
+        AVG(ref_top1_std) AS exp_top1_std,
+        AVG(ref_time_cv_mean) AS exp_time_cv,
+        AVG(ref_time_cv_std) AS exp_time_cv_std
     FROM joined
     GROUP BY player, speed, game_id
     ORDER BY player, speed, api_order DESC;
     """
     games_all_df = con.execute(game_level_query).df()
 
-    overall_query = """
+    overall_query = f"""
     WITH enriched AS (
         SELECT
             m.*,
+            LEAST(cp_loss, {CP_LOSS_CAP}) AS capped_cp_loss,
             CASE
                 WHEN TRY_CAST(SPLIT_PART(CAST(time_control AS VARCHAR), '+', 1) AS INTEGER) < 480 THEN 'blitz'
                 ELSE 'rapid'
             END AS speed,
             CASE
-                WHEN player_elo < 1600 THEN 'under_1600'
-                WHEN player_elo < 1900 THEN '1600_1899'
-                WHEN player_elo < 2200 THEN '1900_2199'
+                WHEN TRY_CAST(player_elo AS INTEGER) IS NULL THEN 'global'
+                WHEN TRY_CAST(player_elo AS INTEGER) < 1600 THEN 'under_1600'
+                WHEN TRY_CAST(player_elo AS INTEGER) < 1900 THEN '1600_1899'
+                WHEN TRY_CAST(player_elo AS INTEGER) < 2200 THEN '1900_2199'
                 ELSE '2200_plus'
             END AS elo_bracket
         FROM moves_df m
@@ -507,8 +781,12 @@ def score_custom_moves(
             e.*,
             COALESCE(r_exact.ref_cp_loss_mean, r_glob.ref_cp_loss_mean) AS ref_cp_loss_mean,
             COALESCE(r_exact.ref_cp_loss_std, r_glob.ref_cp_loss_std)   AS ref_cp_loss_std,
+            COALESCE(r_exact.ref_capped_cp_loss_mean, r_glob.ref_capped_cp_loss_mean) AS ref_capped_cp_loss_mean,
+            COALESCE(r_exact.ref_capped_cp_loss_std, r_glob.ref_capped_cp_loss_std)   AS ref_capped_cp_loss_std,
             COALESCE(r_exact.ref_top1_mean, r_glob.ref_top1_mean)       AS ref_top1_mean,
-            COALESCE(r_exact.ref_top1_std, r_glob.ref_top1_std)         AS ref_top1_std
+            COALESCE(r_exact.ref_top1_std, r_glob.ref_top1_std)         AS ref_top1_std,
+            COALESCE(r_exact.ref_time_cv_mean, r_glob.ref_time_cv_mean) AS ref_time_cv_mean,
+            COALESCE(r_exact.ref_time_cv_std, r_glob.ref_time_cv_std)   AS ref_time_cv_std
         FROM enriched e
         LEFT JOIN baseline_ref r_exact
             ON e.speed = r_exact.speed AND e.elo_bracket = r_exact.elo_bracket
@@ -518,10 +796,11 @@ def score_custom_moves(
     SELECT
         player,
         speed,
-        MAX(player_elo) AS max_elo,
+        MAX(TRY_CAST(player_elo AS INTEGER)) AS max_elo,
         COUNT(DISTINCT game_id) AS games_analyzed,
         COUNT(*) AS moves_analyzed,
         ROUND(AVG(cp_loss), 2) AS avg_cp_loss,
+        ROUND(AVG(capped_cp_loss), 2) AS avg_capped_cp_loss,
         ROUND(AVG(ref_cp_loss_mean), 2) AS baseline_cp_loss,
         ROUND(AVG(top1_match) * 100, 2) AS top1_pct,
         ROUND(AVG(ref_top1_mean) * 100, 2) AS baseline_top1_pct,
@@ -530,34 +809,53 @@ def score_custom_moves(
         ROUND(STDDEV_SAMP(move_time) / NULLIF(AVG(move_time), 0), 3) AS time_cv,
         AVG(ref_cp_loss_mean) AS exp_cp_loss,
         AVG(ref_cp_loss_std) AS exp_cp_loss_std,
+        AVG(ref_capped_cp_loss_mean) AS exp_capped_cp_loss,
+        AVG(ref_capped_cp_loss_std) AS exp_capped_cp_loss_std,
         AVG(ref_top1_mean) AS exp_top1,
-        AVG(ref_top1_std) AS exp_top1_std
+        AVG(ref_top1_std) AS exp_top1_std,
+        AVG(ref_time_cv_mean) AS exp_time_cv,
+        AVG(ref_time_cv_std) AS exp_time_cv_std
     FROM joined
-    GROUP BY player, speed;
+    GROUP BY player, speed
+    HAVING COUNT(*) >= {MIN_EVALUATED_MOVES};
     """
     overall_df = con.execute(overall_query).df()
     con.close()
 
     output_rows = []
     for row in overall_df.itertuples():
-        cs_score, z_acc, z_top1, rob_pacing = _compute_cs_score(
-            avg_cp_loss=float(row.avg_cp_loss),
-            top1_pct=float(row.top1_pct),
-            critical_top1_pct=None if pd.isna(row.critical_top1_pct) else float(row.critical_top1_pct),
-            time_cv=None if pd.isna(row.time_cv) else float(row.time_cv),
-            moves_analyzed=int(row.moves_analyzed),
-            exp_cp_loss=float(row.exp_cp_loss),
-            exp_cp_loss_std=float(row.exp_cp_loss_std),
-            exp_top1=float(row.exp_top1),
-            exp_top1_std=float(row.exp_top1_std),
-        )
-
         # Strictly ordered oldest -> newest for this (player, speed)
         sub_games = (
             games_all_df[(games_all_df["player"] == row.player) & (games_all_df["speed"] == row.speed)]
             .sort_values(by="api_order", ascending=False)
             .reset_index(drop=True)
         )
+        overall_peak3 = _compute_peak3_metrics(
+            sub_games,
+            fallback_capped_cp=float(row.avg_capped_cp_loss),
+            fallback_top1_pct=float(row.top1_pct),
+            fallback_moves=int(row.moves_analyzed),
+        )
+
+        cs_score, z_acc, z_top1, rob_pacing = _compute_cs_score(
+            avg_capped_cp_loss=float(row.avg_capped_cp_loss),
+            top1_pct=float(row.top1_pct),
+            critical_top1_pct=None if pd.isna(row.critical_top1_pct) else float(row.critical_top1_pct),
+            time_cv=None if pd.isna(row.time_cv) else float(row.time_cv),
+            moves_analyzed=int(row.moves_analyzed),
+            exp_capped_cp_loss=float(row.exp_capped_cp_loss),
+            exp_capped_cp_loss_std=float(row.exp_capped_cp_loss_std),
+            exp_top1=float(row.exp_top1),
+            exp_top1_std=float(row.exp_top1_std),
+            exp_time_cv=float(row.exp_time_cv),
+            exp_time_cv_std=float(row.exp_time_cv_std),
+            peak3_cp_loss=overall_peak3["peak3_cp_loss"],
+            peak3_top1_pct=overall_peak3["peak3_top1_pct"],
+            peak3_games=overall_peak3["peak3_games"],
+            eligible_games=overall_peak3["eligible_games"],
+            peak3_moves=overall_peak3["peak3_moves"],
+        )
+
         temp_metrics = _evaluate_self_baseline(
             sub_games,
             recent_window=recent_window,
@@ -595,16 +893,20 @@ def score_custom_moves(
         output_rows.append({
             "player": row.player,
             "speed": row.speed,
-            "max_elo": int(row.max_elo),
+            "max_elo": None if pd.isna(row.max_elo) else int(row.max_elo),
             "games_analyzed": int(row.games_analyzed),
             "moves_analyzed": int(row.moves_analyzed),
             "avg_cp_loss": row.avg_cp_loss,
             "baseline_cp_loss": row.baseline_cp_loss,
+            "peak3_cp_loss": round(overall_peak3["peak3_cp_loss"], 2),
             "top1_pct": row.top1_pct,
             "baseline_top1_pct": row.baseline_top1_pct,
+            "peak3_top1_pct": round(overall_peak3["peak3_top1_pct"], 2),
             "critical_top1_pct": row.critical_top1_pct,
             "avg_move_time": row.avg_move_time,
             "time_cv": row.time_cv,
+            "z_accuracy_cp": z_acc,
+            "z_top1_match": z_top1,
             "robotic_pacing_score": rob_pacing,
             "temporal_status": temp_metrics["temporal_status"],
             "historical_games": temp_metrics["historical_games"],
@@ -652,7 +954,8 @@ def main():
         print(f"[!] No games returned for '{args.user}'. Check the username or try again.")
         return
 
-    engine = chess.engine.SimpleEngine.popen_uci(ENGINE_PATH)
+    engine_path = resolve_stockfish_path()
+    engine = chess.engine.SimpleEngine.popen_uci(engine_path)
     engine.configure({"Threads": 4, "Hash": 256})
     try:
         rows = extract_player_moves(pgn_text, args.user, args.games, engine)
@@ -671,6 +974,9 @@ def main():
         recent_window=args.recent_games,
         min_history_games=args.min_history,
     )
+    if result_df.empty:
+        print(f"[!] No speed pool reached the minimum of {MIN_EVALUATED_MOVES} evaluated moves for '{args.user}'.")
+        return
 
     # append/update separate log without touching the main pipeline outputs
     if os.path.exists(OUT_CUSTOM_CSV):

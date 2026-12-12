@@ -12,18 +12,38 @@ RAW_DIR = "data/raw"
 os.makedirs(RAW_DIR, exist_ok=True)
 
 
-def load_lichess_token():
+def load_lichess_token(env_path: str | None = None) -> str:
     """Read LICHESS_TOKEN from environment or project-root .env file."""
-    token = os.getenv("LICHESS_TOKEN", "").strip()
+    token = os.getenv("LICHESS_TOKEN", "").strip().strip('"').strip("'")
     if token:
         return token
-    env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
-    if os.path.exists(env_path):
-        with open(env_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line.startswith("LICHESS_TOKEN="):
-                    return line.split("=", 1)[1].strip().strip('"').strip("'")
+
+    if env_path is None:
+        env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+
+    if not os.path.exists(env_path):
+        return ""
+
+    with open(env_path, "r", encoding="utf-8-sig") as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].strip()
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            if key.strip() != "LICHESS_TOKEN":
+                continue
+            val = val.strip()
+            if val and val[0] in ('"', "'"):
+                quote = val[0]
+                end = val.find(quote, 1)
+                val = val[1:end] if end != -1 else val[1:]
+            else:
+                val = val.split("#", 1)[0].strip()
+            return val.strip()
     return ""
 
 
@@ -31,10 +51,9 @@ LICHESS_TOKEN = load_lichess_token()
 
 SESSION = requests.Session()
 SESSION.headers.update({
-    "User-Agent": "ChessFairPlayResearch/1.0 (https://github.com/TotoPalacios/chess-fraud-detection)"
+    "User-Agent": "ChessFairPlayResearch/1.0 (https://github.com/TotoPalacios/chess-fraud-detection)",
+    **({"Authorization": f"Bearer {LICHESS_TOKEN}"} if LICHESS_TOKEN else {}),
 })
-if LICHESS_TOKEN:
-    SESSION.headers["Authorization"] = f"Bearer {LICHESS_TOKEN}"
 
 GAMES_PER_USER = 30
 SUSPECT_SCORE_THRESHOLD = 3   # exploratory selection score (not cheating proof)
@@ -237,8 +256,78 @@ def score_profile_base(sig):
     return pts, reasons
 
 
+def _max_directional_gain(series):
+    """Compute maximum upward trough-to-subsequent-peak gain in a chronological rating series."""
+    if len(series) < 2:
+        return 0
+    min_so_far = series[0]
+    best_gain = 0
+    for rating in series[1:]:
+        if rating < min_so_far:
+            min_so_far = rating
+        else:
+            gain = rating - min_so_far
+            if gain > best_gain:
+                best_gain = gain
+    return int(round(best_gain))
+
+
+def compute_elo_gains(history, now_ts=None):
+    """Compute max directional 30d and 90d Elo gains across Blitz and Rapid rating history."""
+    if not isinstance(history, list):
+        return 0, 0
+
+    if now_ts is None:
+        now_ts = datetime.now(timezone.utc).timestamp()
+
+    cutoff_30d = now_ts - (30 * 86400)
+    cutoff_90d = now_ts - (90 * 86400)
+
+    max_gain_30d = 0
+    max_gain_90d = 0
+
+    for perf in history:
+        if not isinstance(perf, dict) or perf.get("name") not in ("Blitz", "Rapid"):
+            continue
+        points = perf.get("points")
+        if not isinstance(points, list) or len(points) < 2:
+            continue
+
+        parsed = []
+        for point in points:
+            if not isinstance(point, (list, tuple)) or len(point) < 4:
+                continue
+            y, m, d, rating = point[:4]
+            if isinstance(rating, bool) or not isinstance(rating, (int, float)) or rating <= 0:
+                continue
+            try:
+                ts = datetime(int(y), int(m) + 1, int(d), tzinfo=timezone.utc).timestamp()
+            except (ValueError, TypeError):
+                continue
+            parsed.append((ts, float(rating)))
+
+        if len(parsed) < 2:
+            continue
+
+        parsed.sort(key=lambda item: item[0])
+
+        for cutoff, is_30d in ((cutoff_30d, True), (cutoff_90d, False)):
+            in_window = [r for ts, r in parsed if ts >= cutoff]
+            if not in_window:
+                continue
+            pre_window = [r for ts, r in parsed if ts < cutoff]
+            series = ([pre_window[-1]] if pre_window else []) + in_window
+            gain = _max_directional_gain(series)
+            if is_30d:
+                max_gain_30d = max(max_gain_30d, gain)
+            else:
+                max_gain_90d = max(max_gain_90d, gain)
+
+    return max_gain_30d, max_gain_90d
+
+
 def fetch_elo_gains(username, max_retries=3):
-    """Return max 30d and 90d Elo gains across Blitz and Rapid from rating-history."""
+    """Return max directional 30d and 90d Elo gains across Blitz and Rapid from rating-history."""
     resp = None
     for attempt in range(max_retries):
         try:
@@ -269,40 +358,7 @@ def fetch_elo_gains(username, max_retries=3):
     except ValueError:
         return 0, 0
 
-    now_ts = datetime.now(timezone.utc).timestamp()
-    cutoff_30d = now_ts - (30 * 86400)
-    cutoff_90d = now_ts - (90 * 86400)
-
-    max_gain_30d = 0
-    max_gain_90d = 0
-
-    for perf in history:
-        if perf.get("name") not in ("Blitz", "Rapid"):
-            continue
-        points = perf.get("points", [])
-        if len(points) < 2:
-            continue
-
-        r30, r90 = [], []
-        for point in points:
-            if not isinstance(point, (list, tuple)) or len(point) < 4:
-                continue
-            y, m, d, rating = point[:4]
-            try:
-                ts = datetime(y, m + 1, d, tzinfo=timezone.utc).timestamp()
-            except ValueError:
-                continue
-            if ts >= cutoff_90d:
-                r90.append(rating)
-                if ts >= cutoff_30d:
-                    r30.append(rating)
-
-        if len(r30) >= 2:
-            max_gain_30d = max(max_gain_30d, max(r30) - min(r30))
-        if len(r90) >= 2:
-            max_gain_90d = max(max_gain_90d, max(r90) - min(r90))
-
-    return max_gain_30d, max_gain_90d
+    return compute_elo_gains(history)
 
 
 def print_funnel_diagnostics(active_profiles, now_ms):

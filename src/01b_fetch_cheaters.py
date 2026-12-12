@@ -13,18 +13,38 @@ RAW_DIR = "data/raw"
 os.makedirs(RAW_DIR, exist_ok=True)
 
 
-def load_lichess_token():
+def load_lichess_token(env_path: str | None = None) -> str:
     """Read LICHESS_TOKEN from environment or project-root .env file."""
-    token = os.getenv("LICHESS_TOKEN", "").strip()
+    token = os.getenv("LICHESS_TOKEN", "").strip().strip('"').strip("'")
     if token:
         return token
-    env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
-    if os.path.exists(env_path):
-        with open(env_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line.startswith("LICHESS_TOKEN="):
-                    return line.split("=", 1)[1].strip().strip('"').strip("'")
+
+    if env_path is None:
+        env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+
+    if not os.path.exists(env_path):
+        return ""
+
+    with open(env_path, "r", encoding="utf-8-sig") as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].strip()
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            if key.strip() != "LICHESS_TOKEN":
+                continue
+            val = val.strip()
+            if val and val[0] in ('"', "'"):
+                quote = val[0]
+                end = val.find(quote, 1)
+                val = val[1:end] if end != -1 else val[1:]
+            else:
+                val = val.split("#", 1)[0].strip()
+            return val.strip()
     return ""
 
 
@@ -32,10 +52,9 @@ LICHESS_TOKEN = load_lichess_token()
 
 SESSION = requests.Session()
 SESSION.headers.update({
-    "User-Agent": "ChessFairPlayResearch/1.0 (https://github.com/TotoPalacios/chess-fraud-detection)"
+    "User-Agent": "ChessFairPlayResearch/1.0 (https://github.com/TotoPalacios/chess-fraud-detection)",
+    **({"Authorization": f"Bearer {LICHESS_TOKEN}"} if LICHESS_TOKEN else {}),
 })
-if LICHESS_TOKEN:
-    SESSION.headers["Authorization"] = f"Bearer {LICHESS_TOKEN}"
 
 TARGET_CHEATERS = 50
 GAMES_PER_USER = 30

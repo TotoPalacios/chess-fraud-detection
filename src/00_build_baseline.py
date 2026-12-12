@@ -1,9 +1,11 @@
 import os
 import re
 import sys
+import math
 import json
 import time
 import random
+import shutil
 import requests
 import chess
 import chess.pgn
@@ -16,7 +18,6 @@ from tqdm import tqdm
 # CONFIGURATION
 # ==============================================================================
 
-ENGINE_PATH = r"stockfish\stockfish.exe"
 REF_DIR = "data/reference"
 
 PGN_FILES = {
@@ -30,10 +31,140 @@ TARGET_PER_SPEED = 5000     # 5000 blitz + 5000 rapid = 10,000 total games
 MIN_BASELINE_ELO = 1501     # exclude default 1500 provisional/brand-new accounts
 MAX_GAMES_PER_USER = 50     # sample across 100+ distinct players per speed
 NODE_LIMIT = 12000          # lightweight 12k-node single-pass review
+CP_LOSS_CAP = 150.0         # cap per-move cp loss to match risk scoring
+MIN_CV_MOVES = 25           # minimum moves per player to compute baseline time_cv
 
 API_BASE = "https://lichess.org/api"
+
+
+def _read_env_value(key: str, env_path: str) -> str:
+    """Read a single key from a .env file, handling BOM, export prefix, quotes, and inline comments."""
+    if not os.path.exists(env_path):
+        return ""
+    with open(env_path, "r", encoding="utf-8-sig") as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].strip()
+            if "=" not in line:
+                continue
+            k, val = line.split("=", 1)
+            if k.strip() != key:
+                continue
+            val = val.strip()
+            if val and val[0] in ('"', "'"):
+                quote = val[0]
+                end = val.find(quote, 1)
+                val = val[1:end] if end != -1 else val[1:]
+            else:
+                val = val.split("#", 1)[0].strip()
+            return val.strip()
+    return ""
+
+
+def resolve_stockfish_path(
+    env_path: str | None = None,
+    base_dir: str | None = None,
+    platform: str | None = None,
+) -> str:
+    """Locate the Stockfish executable across Windows, macOS, and Linux."""
+    project_root = base_dir or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    dot_env = env_path or os.path.join(project_root, ".env")
+    plat = platform or sys.platform
+
+    # 1. Explicit configuration via environment variable or .env
+    configured = os.getenv("STOCKFISH_PATH", "").strip().strip('"').strip("'")
+    if not configured:
+        configured = _read_env_value("STOCKFISH_PATH", dot_env)
+
+    if configured:
+        expanded = os.path.expanduser(configured)
+        candidate = expanded if os.path.isabs(expanded) else os.path.join(project_root, expanded)
+        if os.path.isfile(candidate):
+            return os.path.abspath(candidate)
+        raise FileNotFoundError(
+            f"Configured STOCKFISH_PATH not found: {candidate}. "
+            "Update STOCKFISH_PATH in your environment or .env file."
+        )
+
+    # 2. Project-local stockfish/ directory
+    searched = []
+    local_names = ("stockfish.exe", "stockfish") if plat.startswith("win") else ("stockfish",)
+    for name in local_names:
+        local_path = os.path.join(project_root, "stockfish", name)
+        searched.append(local_path)
+        if os.path.isfile(local_path):
+            return os.path.abspath(local_path)
+
+    # 3. System PATH lookup
+    which_names = ("stockfish.exe", "stockfish") if plat.startswith("win") else ("stockfish",)
+    for name in which_names:
+        found = shutil.which(name)
+        if found and os.path.isfile(found):
+            return os.path.abspath(found)
+
+    # 4. Common Unix / macOS install locations
+    if plat == "darwin":
+        os_candidates = ("/opt/homebrew/bin/stockfish", "/usr/local/bin/stockfish")
+    elif not plat.startswith("win"):
+        os_candidates = ("/usr/games/stockfish", "/usr/local/bin/stockfish", "/usr/bin/stockfish")
+    else:
+        os_candidates = ()
+
+    for path in os_candidates:
+        searched.append(path)
+        if os.path.isfile(path):
+            return os.path.abspath(path)
+
+    raise FileNotFoundError(
+        "Stockfish executable not found. Searched: "
+        + ", ".join(searched)
+        + " and system PATH. "
+        "Set STOCKFISH_PATH in your environment or .env file, or place the binary in the project's stockfish/ folder."
+    )
+
+
+def load_lichess_token(env_path: str | None = None) -> str:
+    """Read LICHESS_TOKEN from environment or project-root .env file."""
+    token = os.getenv("LICHESS_TOKEN", "").strip().strip('"').strip("'")
+    if token:
+        return token
+
+    if env_path is None:
+        env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+
+    if not os.path.exists(env_path):
+        return ""
+
+    with open(env_path, "r", encoding="utf-8-sig") as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].strip()
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            if key.strip() != "LICHESS_TOKEN":
+                continue
+            val = val.strip()
+            if val and val[0] in ('"', "'"):
+                quote = val[0]
+                end = val.find(quote, 1)
+                val = val[1:end] if end != -1 else val[1:]
+            else:
+                val = val.split("#", 1)[0].strip()
+            return val.strip()
+    return ""
+
+
+LICHESS_TOKEN = load_lichess_token()
 HEADERS = {
-    "User-Agent": "ChessFairPlayResearch/1.0 (https://github.com/TotoPalacios/chess-fraud-detection)"
+    "User-Agent": "ChessFairPlayResearch/1.0 (https://github.com/TotoPalacios/chess-fraud-detection)",
+    **({"Authorization": f"Bearer {LICHESS_TOKEN}"} if LICHESS_TOKEN else {}),
 }
 
 os.makedirs(REF_DIR, exist_ok=True)
@@ -116,12 +247,13 @@ def iter_pgn_games(response):
 
 def api_get(url: str, params=None, headers=None, stream: bool = False):
     """execute get request with retry and rate-limit handling."""
+    merged_headers = {**HEADERS, **(headers or {})}
     for attempt in range(6):
         try:
             response = requests.get(
                 url,
                 params=params,
-                headers=headers or HEADERS,
+                headers=merged_headers,
                 stream=stream,
                 timeout=(10, 60)
             )
@@ -196,7 +328,7 @@ def collect_candidate_users(tourney_ids: list[str], speed: str) -> list[str]:
     # top active players for the requested speed
     response = api_get(
         f"{API_BASE}/player/top/200/{speed}",
-        headers={**HEADERS, "Accept": "application/json"}
+        headers={"Accept": "application/json"}
     )
     if response is not None:
         try:
@@ -233,7 +365,7 @@ def download_user_games(username: str, speed: str, out_f, seen_game_ids: set, cu
             "opening": "false",
             "rated": "true"
         },
-        headers={**HEADERS, "Accept": "application/x-chess-pgn"},
+        headers={"Accept": "application/x-chess-pgn"},
         stream=True
     )
     if response is None:
@@ -288,7 +420,7 @@ def download_single_speed(speed: str, tourney_ids: list[str]) -> int:
             response = api_get(
                 f"{API_BASE}/tournament/{tid}/games",
                 params={"clocks": "true", "evals": "false", "opening": "false"},
-                headers={**HEADERS, "Accept": "application/x-chess-pgn"},
+                headers={"Accept": "application/x-chess-pgn"},
                 stream=True
             )
             if response is None:
@@ -363,7 +495,7 @@ def download_all_speeds() -> int:
             return b_count + r_count
 
     print("[*] Fetching Lichess tournament metadata...")
-    response = api_get(f"{API_BASE}/tournament", headers={**HEADERS, "Accept": "application/json"})
+    response = api_get(f"{API_BASE}/tournament", headers={"Accept": "application/json"})
     if response is None:
         raise RuntimeError("Unable to retrieve tournament metadata.")
 
@@ -412,6 +544,39 @@ def parse_clock(comment: str) -> float | None:
     return int(h) * 3600 + int(m) * 60 + float(s)
 
 
+_TC_INCREMENT_RE = re.compile(r"^(?:\d+/)?(\d+(?:\.\d+)?)\s*\+\s*(\d+(?:\.\d+)?)$")
+
+
+def parse_increment(time_control: str) -> float:
+    """Extract Fischer increment seconds from a PGN TimeControl string (e.g. '180+2' -> 2.0)."""
+    if time_control is None:
+        return 0.0
+    raw = str(time_control).strip()
+    if not raw or raw in ("-", "?", "*"):
+        return 0.0
+    first_period = raw.split(":", 1)[0].strip()
+    match = _TC_INCREMENT_RE.match(first_period)
+    if not match:
+        return 0.0
+    inc = float(match.group(2))
+    return inc if math.isfinite(inc) else 0.0
+
+
+def compute_move_time(
+    prev_clk: float | None,
+    curr_clk: float | None,
+    increment: float,
+    neg_tolerance: float = 1.0,
+) -> float | None:
+    """Compute elapsed seconds for a move, rejecting clock-addition/sign anomalies."""
+    if prev_clk is None or curr_clk is None:
+        return None
+    raw_dt = prev_clk + increment - curr_clk
+    if raw_dt < -neg_tolerance:
+        return None
+    return round(max(0.0, raw_dt), 2)
+
+
 def score_to_cp(score: chess.engine.PovScore, turn: chess.Color) -> int:
     """convert stockfish pov score into bounded centipawns."""
     pov = score.pov(turn)
@@ -436,11 +601,135 @@ def get_elo_bracket(elo: int) -> str:
 # 8. STOCKFISH CALIBRATION
 # ==============================================================================
 
+def _compute_time_cv_stats(grp: pd.DataFrame, default_mean: float = 1.15, default_std: float = 0.25) -> tuple[float, float]:
+    """compute mean and std of player-level move_time CV for players with enough moves."""
+    cvs = []
+    for _, p_grp in grp.groupby("player"):
+        if len(p_grp) < MIN_CV_MOVES:
+            continue
+        mean_t = float(p_grp["move_time"].mean())
+        if mean_t > 0:
+            std_t = float(p_grp["move_time"].std(ddof=1))
+            if pd.notna(std_t):
+                cvs.append(std_t / mean_t)
+    if len(cvs) >= 2:
+        s = pd.Series(cvs)
+        return round(float(s.mean()), 4), round(max(float(s.std(ddof=1)), 0.15), 4)
+    if len(cvs) == 1:
+        return round(float(cvs[0]), 4), default_std
+    return default_mean, default_std
+
+
+def _resolve_pending_move(
+    pending_move: dict,
+    pending_turn: chess.Color,
+    board: chess.Board,
+    engine,
+    node_limit: int,
+    info: dict | None = None,
+) -> dict:
+    """Resolve cp_loss for a pending non-top1 move on the immediate post-move board."""
+    if board.is_checkmate():
+        # Side that just moved delivered checkmate
+        played_cp = 10000 if board.turn != pending_turn else -10000
+    elif board.is_stalemate() or board.is_insufficient_material():
+        played_cp = 0
+    else:
+        if info is None:
+            info = engine.analyse(board, chess.engine.Limit(nodes=node_limit))
+        played_cp = score_to_cp(info["score"], pending_turn)
+
+    pending_move["cp_loss"] = max(0, min(1000, pending_move["best_cp"] - played_cp))
+    return pending_move
+
+
+def evaluate_game_moves(game: chess.pgn.Game, speed: str, engine, node_limit: int = NODE_LIMIT) -> list[dict]:
+    """Evaluate all eligible moves in a single PGN game with exact pending-move and clock handling."""
+    if (
+        game.headers.get("WhiteTitle") in EXCLUDED_TITLES
+        or game.headers.get("BlackTitle") in EXCLUDED_TITLES
+    ):
+        return []
+
+    try:
+        w_elo = int(game.headers.get("WhiteElo", 1500))
+        b_elo = int(game.headers.get("BlackElo", 1500))
+    except ValueError:
+        return []
+
+    if min(w_elo, b_elo) < MIN_BASELINE_ELO:
+        return []
+
+    increment = parse_increment(game.headers.get("TimeControl", ""))
+    players = {
+        chess.WHITE: game.headers.get("White", "").strip().lower(),
+        chess.BLACK: game.headers.get("Black", "").strip().lower(),
+    }
+    brackets = {chess.WHITE: get_elo_bracket(w_elo), chess.BLACK: get_elo_bracket(b_elo)}
+    prev_clocks = {chess.WHITE: None, chess.BLACK: None}
+    board = game.board()
+    ply = 0
+    pending_move = None
+    pending_turn = None
+    game_rows = []
+
+    for node in game.mainline():
+        ply += 1
+        move = node.move
+        turn = board.turn
+        clk = parse_clock(" ".join(node.comments))
+        move_time = compute_move_time(prev_clocks[turn], clk, increment)
+
+        need_record = ply > 10 and move_time is not None
+        need_resolve = pending_move is not None
+
+        if need_resolve or need_record:
+            info = engine.analyse(board, chess.engine.Limit(nodes=node_limit))
+
+            if need_resolve:
+                game_rows.append(
+                    _resolve_pending_move(pending_move, pending_turn, board, engine, node_limit, info=info)
+                )
+                pending_move = None
+                pending_turn = None
+
+            if need_record:
+                best_move = info["pv"][0] if info.get("pv") else None
+                curr_best_cp = score_to_cp(info["score"], turn)
+                is_top1 = int(move == best_move)
+                rec = {
+                    "player": players[turn],
+                    "speed": speed,
+                    "elo_bracket": brackets[turn],
+                    "move_time": move_time,
+                    "best_cp": curr_best_cp,
+                    "cp_loss": 0,
+                    "top1_match": is_top1,
+                }
+                if is_top1:
+                    game_rows.append(rec)
+                else:
+                    pending_move = rec
+                    pending_turn = turn
+
+        # Always update clock anchor (resets to None on missing clock to prevent multi-move drift)
+        prev_clocks[turn] = clk
+        board.push(move)
+
+    if pending_move is not None:
+        game_rows.append(
+            _resolve_pending_move(pending_move, pending_turn, board, engine, node_limit, info=None)
+        )
+
+    return game_rows
+
+
 def calibrate_from_pgns(total_games: int):
     """evaluate both players across blitz and rapid pgn files in single-pass mode."""
     print(f"\n[*] Starting Stockfish calibration on {total_games:,} games ({NODE_LIMIT:,} nodes per position).")
 
-    engine = chess.engine.SimpleEngine.popen_uci(ENGINE_PATH)
+    engine_path = resolve_stockfish_path()
+    engine = chess.engine.SimpleEngine.popen_uci(engine_path)
     engine.configure({"Threads": 4, "Hash": 256})
     rows = []
 
@@ -453,68 +742,7 @@ def calibrate_from_pgns(total_games: int):
                     if game is None:
                         break
                     pbar.update(1)
-
-                    if (
-                        game.headers.get("WhiteTitle") in EXCLUDED_TITLES
-                        or game.headers.get("BlackTitle") in EXCLUDED_TITLES
-                    ):
-                        continue
-
-                    try:
-                        w_elo = int(game.headers.get("WhiteElo", 1500))
-                        b_elo = int(game.headers.get("BlackElo", 1500))
-                    except ValueError:
-                        continue
-
-                    if min(w_elo, b_elo) < MIN_BASELINE_ELO:
-                        continue
-
-                    brackets = {chess.WHITE: get_elo_bracket(w_elo), chess.BLACK: get_elo_bracket(b_elo)}
-                    prev_clocks = {chess.WHITE: None, chess.BLACK: None}
-                    board = game.board()
-                    ply = 0
-                    pending_move = None
-
-                    for node in game.mainline():
-                        ply += 1
-                        move = node.move
-                        turn = board.turn
-                        clk = parse_clock(" ".join(node.comments))
-
-                        move_time = None
-                        if prev_clocks[turn] is not None and clk is not None:
-                            move_time = round(max(0.0, prev_clocks[turn] - clk), 2)
-
-                        if ply > 10 and clk is not None:
-                            info = engine.analyse(board, chess.engine.Limit(nodes=NODE_LIMIT))
-                            best_move = info["pv"][0] if info.get("pv") else None
-                            curr_best_cp = score_to_cp(info["score"], turn)
-
-                            if pending_move is not None:
-                                played_cp = -curr_best_cp
-                                pending_move["cp_loss"] = max(0, min(1000, pending_move["best_cp"] - played_cp))
-                                rows.append(pending_move)
-                                pending_move = None
-
-                            if move_time is not None:
-                                is_top1 = int(move == best_move)
-                                rec = {
-                                    "speed": speed,
-                                    "elo_bracket": brackets[turn],
-                                    "move_time": move_time,
-                                    "best_cp": curr_best_cp,
-                                    "cp_loss": 0,
-                                    "top1_match": is_top1
-                                }
-                                if is_top1:
-                                    rows.append(rec)
-                                else:
-                                    pending_move = rec
-
-                        if clk is not None:
-                            prev_clocks[turn] = clk
-
-                        board.push(move)
+                    rows.extend(evaluate_game_moves(game, speed, engine, NODE_LIMIT))
 
         pbar.close()
     finally:
@@ -524,30 +752,44 @@ def calibrate_from_pgns(total_games: int):
         raise RuntimeError("No valid moves were collected during calibration.")
 
     df = pd.DataFrame(rows)
+    df["capped_cp_loss"] = df["cp_loss"].clip(upper=CP_LOSS_CAP)
     stats = {"control_0": {}}
 
-    # elo bracket statistics
-    for (speed, bracket), grp in df.groupby(["speed", "elo_bracket"]):
-        stats["control_0"].setdefault(speed, {})[bracket] = {
-            "sample_moves": int(len(grp)),
-            "cp_loss_mean": round(float(grp["cp_loss"].mean()), 3),
-            "cp_loss_std": round(float(grp["cp_loss"].std()), 3),
-            "top1_mean": round(float(grp["top1_match"].mean()), 4),
-            "top1_std": round(float(grp["top1_match"].std()), 4),
-            "move_time_mean": round(float(grp["move_time"].mean()), 3),
-            "move_time_std": round(float(grp["move_time"].std()), 3)
-        }
-
-    # global statistics per speed
+    # global statistics per speed (computed first as fallback for sparse brackets)
+    global_cv = {}
     for speed, grp in df.groupby("speed"):
+        cv_mean, cv_std = _compute_time_cv_stats(grp)
+        global_cv[speed] = (cv_mean, cv_std)
         stats["control_0"].setdefault(speed, {})["global"] = {
             "sample_moves": int(len(grp)),
             "cp_loss_mean": round(float(grp["cp_loss"].mean()), 3),
             "cp_loss_std": round(float(grp["cp_loss"].std()), 3),
+            "capped_cp_loss_mean": round(float(grp["capped_cp_loss"].mean()), 3),
+            "capped_cp_loss_std": round(float(grp["capped_cp_loss"].std()), 3),
             "top1_mean": round(float(grp["top1_match"].mean()), 4),
             "top1_std": round(float(grp["top1_match"].std()), 4),
             "move_time_mean": round(float(grp["move_time"].mean()), 3),
-            "move_time_std": round(float(grp["move_time"].std()), 3)
+            "move_time_std": round(float(grp["move_time"].std()), 3),
+            "time_cv_mean": cv_mean,
+            "time_cv_std": cv_std
+        }
+
+    # elo bracket statistics
+    for (speed, bracket), grp in df.groupby(["speed", "elo_bracket"]):
+        g_mean, g_std = global_cv.get(speed, (1.15, 0.25))
+        cv_mean, cv_std = _compute_time_cv_stats(grp, default_mean=g_mean, default_std=g_std)
+        stats["control_0"].setdefault(speed, {})[bracket] = {
+            "sample_moves": int(len(grp)),
+            "cp_loss_mean": round(float(grp["cp_loss"].mean()), 3),
+            "cp_loss_std": round(float(grp["cp_loss"].std()), 3),
+            "capped_cp_loss_mean": round(float(grp["capped_cp_loss"].mean()), 3),
+            "capped_cp_loss_std": round(float(grp["capped_cp_loss"].std()), 3),
+            "top1_mean": round(float(grp["top1_match"].mean()), 4),
+            "top1_std": round(float(grp["top1_match"].std()), 4),
+            "move_time_mean": round(float(grp["move_time"].mean()), 3),
+            "move_time_std": round(float(grp["move_time"].std()), 3),
+            "time_cv_mean": cv_mean,
+            "time_cv_std": cv_std
         }
 
     output = {

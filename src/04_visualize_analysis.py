@@ -115,7 +115,8 @@ def build_summary_kpis(df_players: pd.DataFrame, df_moves: pd.DataFrame) -> dict
     n_controls = int(len(controls))
     control_high = int((controls["risk_tier"] == "HIGH_RISK").sum())
     control_mod = int((controls["risk_tier"] == "MODERATE_SUSPICION").sum())
-    control_fpr_pct = (control_high / n_controls * 100.0) if n_controls > 0 else 0.0
+    control_flagged = control_high + control_mod
+    control_fpr_pct = (control_flagged / n_controls * 100.0) if n_controls > 0 else 0.0
 
     return {
         "total_games": f"{total_games:,}",
@@ -127,7 +128,7 @@ def build_summary_kpis(df_players: pd.DataFrame, df_moves: pd.DataFrame) -> dict
         "suspect_high_pct": f"{suspect_high_pct:.1f}%",
         "suspect_sub": f"{suspect_high}/{n_suspects} High Risk | {suspect_mod} Moderate",
         "control_fpr_pct": f"{control_fpr_pct:.1f}%",
-        "control_sub": f"{control_high}/{n_controls} High Risk | {control_mod} Moderate",
+        "control_sub": f"{control_flagged}/{n_controls} flagged ({control_high} High Risk | {control_mod} Moderate)",
     }
 
 
@@ -1431,11 +1432,13 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
         key = f"{str(r.player).lower()}|{str(r.speed).lower()}"
         cohort_label = LABELS.get(r.cohort, r.cohort)
         tier_label = str(r.risk_tier).replace("_", " ")
+        peak3_line = f"Best-3 CP Loss: {r.scatter_cp_loss:.2f}<br>" if scatter_cp_col == "peak3_cp_loss" else ""
         hover_map[key] = {
             "p1_masked": (
                 f"<b>{r.masked_id}</b> ({r.speed.upper()})<br>"
                 f"Cohort: {cohort_label}<br>"
                 f"Max Elo: {r.max_elo}<br>"
+                f"{peak3_line}"
                 f"Avg CP Loss: {r.avg_cp_loss:.2f} (Baseline: {r.baseline_cp_loss:.2f})<br>"
                 f"Top-1 Match: {r.top1_pct:.1f}%<br>"
                 f"Clock CV: {r.time_cv:.3f}<br>"
@@ -1446,6 +1449,7 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
                 f"<b>{r.player}</b> ({r.speed.upper()})<br>"
                 f"Cohort: {cohort_label}<br>"
                 f"Max Elo: {r.max_elo}<br>"
+                f"{peak3_line}"
                 f"Avg CP Loss: {r.avg_cp_loss:.2f} (Baseline: {r.baseline_cp_loss:.2f})<br>"
                 f"Top-1 Match: {r.top1_pct:.1f}%<br>"
                 f"Clock CV: {r.time_cv:.3f}<br>"
@@ -1604,6 +1608,21 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
             ),
             row=1, col=1
         )
+
+    p1_x_title = (
+        "Best-3 Games Avg CP Loss (Lower = Engine-Like)"
+        if scatter_cp_col == "peak3_cp_loss"
+        else "Average CP Loss (Lower = Engine-Like)"
+    )
+    fig.update_xaxes(
+        title_text=p1_x_title,
+        title_font=dict(size=12),
+        tickfont=dict(size=11.5),
+        automargin=True,
+        range=[0, x_max],
+        row=1, col=1,
+        gridcolor="#374151"
+    )
 
     # panel 2 (row 2, full width): separate move-time distributions for rapid and blitz
     speed_baselines = build_speed_time_baselines(df_moves)
@@ -2167,7 +2186,7 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
     kpis = build_summary_kpis(df_players, df_moves)
     plotly_div = fig.to_html(
         full_html=False,
-        include_plotlyjs="cdn",
+        include_plotlyjs=True,
         config={
             "responsive": True,
             "displaylogo": False,
