@@ -125,9 +125,9 @@ All evaluation entrypoints run `ProcessPoolExecutor` worker batches with determi
   * **Critical positions:** Defined as `is_scorable == 1` with `|best_cp| <= 150` and `multipv_gap_cp <= 120` (balanced, genuinely non-forced positions with multiple plausible candidate moves).
 * **Win Probability transform (`cp_to_win_prob`):**
 
-  $$
+  ```math
   \text{WP}(cp) = 50 + 50 \cdot \left(\frac{2}{1 + \exp(-0.00368208 \cdot cp)} - 1\right), \qquad \text{WP}_{\text{loss}} = \text{clip}\!\big(\text{WP}(\text{cp}_{\text{best}}) - \text{WP}(\text{cp}_{\text{played}}),\ 0,\ 100\big)
-  $$
+  ```
 
 * **Centipawn conversion (`score_to_cp`):** Explicitly maps `MateGiven` (`#+0`) to `+10000` and `Mate(-0)` to `-10000`, with mate-in-$m$ bounded to $[-10000, 10000]$. Terminal boards (`is_checkmate`, `is_stalemate`, `is_insufficient_material`) are resolved directly in `resolve_pending_move()` without incurring checkmate penalties.
 * **Pending-move single-pass optimization:** Scorable moves matching `pv[0]` are assigned `wp_loss = 0.0` and `cp_loss = 0` directly; non-scorable moves skip post-move Stockfish evaluation altogether; scorable non-Top-1 moves resolve on the immediate post-move board.
@@ -139,9 +139,9 @@ All evaluation entrypoints run `ProcessPoolExecutor` worker batches with determi
 * **Fischer increment parsing (`parse_increment`):** Extracts increment seconds from formats such as `180+2` or `40/180+2` (first time-control period), returning `0.0` for missing or non-finite values.
 * **Elapsed move time (`chess_fairplay.engine.compute_move_time`):**
 
-  $$
+  ```math
   \Delta t = t_{\text{prev}} + t_{\text{inc}} - t_{\text{curr}}
-  $$
+  ```
 
   Rejects negative clock-addition anomalies ($\Delta t < -1.0\text{s} \to \text{None}$), clamps remaining values to $\max(0.0, \Delta t)$, and resets `prev_clock` on every ply so missing timestamps never cause multi-move drift.
 * **Contextual timing flags:** Each evaluated ply records `is_recapture` (capture on the opponent's last destination square) and `is_time_scramble` (`clock_seconds < 30.0`).
@@ -157,35 +157,35 @@ Both `03_risk_scoring.py` and `check_player.py` invoke `chess_fairplay.scoring` 
 * **Capped Win Probability & CP loss:** Per-move losses are capped at `WP_LOSS_CAP = 50.0` and `CP_LOSS_CAP = 150.0` so isolated blunders do not mask engine-like precision elsewhere.
 * **Effective sample caps:** To keep Z-scores comparable across players with different game counts:
 
-  $$
+  ```math
   n_{\text{eff}} = \min(n_{\text{moves}},\ 120), \qquad n_{\text{peak3}} = \min(n_{\text{p3}},\ 60)
-  $$
+  ```
 
 ### 4.2 Component Z-Scores, Order-Statistic Adjustment & Robust Pacing
 
 1. **Overall accuracy Z-scores (scorable moves only):**
 
-   $$
+   ```math
    Z_{\text{wp}} = \frac{\mu_{\text{cap,wp}} - \bar{x}_{\text{cap,wp}}}{\sigma_{\text{cap,wp}} / \sqrt{n_{\text{eff}}}}, \qquad Z_{\text{top1}} = \frac{r_{\text{top1}} - \mu_{\text{top1}}}{\sigma_{\text{top1}} / \sqrt{n_{\text{eff}}}}
-   $$
+   ```
 
    ($Z_{\text{cp}}$ is also computed analogously for interpretability and classifier features.)
 
 2. **Best-3 games burst detection (`game_moves >= 8`):** Games are ranked by `game_capped_wp_loss ASC, game_top1_pct DESC`, and the top $k \le 3$ games are averaged (`peak3_wp_loss`, `peak3_cp_loss`, `peak3_top1_pct`). Selection bias is corrected via `compute_order_bias(N, k)` whenever $N > k > 0$:
 
-   $$
+   ```math
    B(N, k) = \sqrt{k} \cdot 1.05 \cdot \sqrt{\ln\!\left(\frac{N}{k}\right)} - \frac{N - k}{N - k + 0.5}
-   $$
+   ```
 
-   $$
+   ```math
    Z_{\text{peak,wp}} = \frac{\mu_{\text{cap,wp}} - \bar{x}_{\text{p3,wp}}}{\sigma_{\text{cap,wp}} / \sqrt{n_{\text{peak3}}}} - B(N, k), \qquad Z_{\text{peak,top1}} = \frac{r_{\text{p3,top1}} - \mu_{\text{top1}}}{\sigma_{\text{top1}} / \sqrt{n_{\text{peak3}}}} - B(N, k)
-   $$
+   ```
 
 3. **Critical-position accuracy (`MIN_CRITICAL_MOVES = 10`):** When a player has at least 10 critical moves (`is_critical == 1`), `critical_top1_pct` is compared against the **dedicated critical-position baseline** `ref_critical_top1_mean`:
 
-   $$
+   ```math
    E_{\text{crit}} = \max\!\big(0,\ \text{critTop1}\% - 100\mu_{\text{crit,top1}}\big)
-   $$
+   ```
 
    When fewer than 10 critical moves exist, `critical_top1_pct` is `NULL` and falls back to overall `top1_pct` vs. $100\mu_{\text{top1}}$ to prevent small-sample spikes.
 
@@ -201,16 +201,16 @@ Both `03_risk_scoring.py` and `check_player.py` invoke `chess_fairplay.scoring` 
 
 Pacing anomalies amplify risk strongly only when Win Probability accuracy is already elevated above baseline:
 
-$$
+```math
 w_p = \begin{cases}
 2.0 & \text{if } Z_{\text{wp}} > 0.5 \text{ or } Z_{\text{peak,wp}} > 1.0 \\
 0.4 & \text{otherwise}
 \end{cases}
-$$
+```
 
-$$
+```math
 \text{RiskScore} = \text{clip}\!\Big(4.5 Z_{\text{wp}}^+ + 4.5 Z_{\text{top1}}^+ + 2.5 Z_{\text{peak,wp}}^+ + 2.5 Z_{\text{peak,top1}}^+ + 0.9 E_{\text{crit}} + w_p P_{\text{rob}},\ 0,\ 100\Big)
-$$
+```
 
 where $Z^+ = \max(0, Z)$. Risk tiers are unified identically across `03_risk_scoring.py`, `check_player.py`, and `player_window.py`:
 
@@ -250,15 +250,15 @@ In addition to cross-sectional scoring, `check_player.py` tests whether a player
 * **Minimum history requirement:** Requires at least `MIN_HISTORY_GAMES = 12` historical games and `MIN_RECENT_GAMES = 6` recent games ($18$ total games in a speed pool). Otherwise returns `temporal_status = "INSUFFICIENT_HISTORY"` and uses the cross-sectional score unchanged.
 * **Window split:** Games are ordered strictly oldest $\to$ newest (`api_order DESC`). The recent window is capped at one-third of available games so the historical baseline stays at least $2\times$ larger:
 
-  $$
+  ```math
   w_{\text{rec}} = \min\!\left(w_{\text{target}},\ \max\!\left(6,\ \lfloor N_{\text{total}} / 3 \rfloor\right)\right)
-  $$
+  ```
 
 * **Median / MAD scaling on historical games:** Scale is estimated via consistency-adjusted Median Absolute Deviation with metric-specific noise floors:
 
-  $$
+  ```math
   \hat{\sigma} = \max\!\left(1.4826 \cdot \text{median}(|x_i - \tilde{x}|),\ \text{floor}\right)
-  $$
+  ```
 
   Floors: WP loss `1.2`, Top-1 `%` `4.0`, Critical Top-1 `%` `5.0`, Avg Move Time `0.8s`, Winsorized Time CV `0.08`.
 * **Shift Z-scores** use effective recent sample size $\text{eff}_n = \sqrt{\min(n_{\text{rec}}, 10)}$:
@@ -272,27 +272,27 @@ In addition to cross-sectional scoring, `check_player.py` tests whether a player
 
 1. **Three independent pillars (active at $Z \ge 2.0$):** Precision ($\max(z_{\text{wp}}, z_{\text{top1}})$), Critical ($z_{\text{crit}}$), and Clock ($\max(z_{\text{cv}}, 0.7 z_{\text{time}})$).
 
-   $$
+   ```math
    m_{\text{conc}} = \begin{cases}
    0.35 & \text{if } k_{\text{pillars}} \le 1 \\
    0.80 & \text{if } k_{\text{pillars}} = 2 \\
    1.00 & \text{if } k_{\text{pillars}} = 3
    \end{cases}
-   $$
+   ```
 
 2. **Sample-size shrinkage:** $w_{\text{sample}} = \min(1, n_{\text{hist}} / 25) \cdot \min(1, n_{\text{rec}} / 10)$.
 
 3. **Temporal anomaly score** (with a $1.0\sigma$ deadband, $1.2\sigma$ for move time, to ignore ordinary improvement):
 
-   $$
+   ```math
    S_{\text{temp}} = \text{clip}\!\Big(\big[12(z_{\text{wp}}-1)^+ + 12(z_{\text{top1}}-1)^+ + 10(z_{\text{crit}}-1)^+ + 14(z_{\text{cv}}-1)^+ + 6(z_{\text{time}}-1.2)^+\big] \cdot m_{\text{conc}} \cdot w_{\text{sample}},\ 0,\ 100\Big)
-   $$
+   ```
 
 4. **Behavior-change flag:** `True` iff $S_{\text{temp}} \ge 55.0$, $k_{\text{pillars}} \ge 2$, $\max(z_{\text{wp}}, z_{\text{top1}}) \ge 2.0$, and a practical jump occurred ($\Delta\text{WP} \ge 1.5$ or $\Delta\text{CP} \ge 8.0$ or $\Delta\text{Top1} \ge 6.0\%$).
 
 5. **Final blended score** (when `SUFFICIENT_HISTORY`):
 
-   $$
+   ```math
    S_{\text{eff}} = \begin{cases}
    0.40\,S_{\text{cs}} + 0.60\,S_{\text{rec,cs}} & \text{if } S_{\text{temp}} \ge 35.0 \\
    S_{\text{cs}} & \text{otherwise}
@@ -302,11 +302,11 @@ In addition to cross-sectional scoring, `check_player.py` tests whether a player
    0.12\,(S_{\text{temp}} - 35.0) & \text{if } S_{\text{temp}} > 35.0 \\
    0 & \text{otherwise}
    \end{cases}
-   $$
+   ```
 
-   $$
+   ```math
    S_{\text{final}} = \text{clip}(S_{\text{eff}} + B_{\text{temp}},\ 0,\ 100)
-   $$
+   ```
 
 ---
 
