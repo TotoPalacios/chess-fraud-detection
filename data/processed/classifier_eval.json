@@ -1,0 +1,65 @@
+{
+  "status": "OK",
+  "cv_strategy": "StratifiedGroupKFold(n_splits=5, group=player)",
+  "n_labeled_profiles": 168,
+  "n_cheater_profiles": 50,
+  "n_control_profiles": 118,
+  "n_cheater_players": 47,
+  "n_control_players": 99,
+  "features": [
+    "z_accuracy_wp",
+    "z_accuracy_cp",
+    "z_top1_match",
+    "z_peak_wp",
+    "z_peak_top1",
+    "avg_wp_loss",
+    "peak3_wp_loss",
+    "top1_pct",
+    "critical_top1_excess",
+    "time_cv",
+    "time_iqr_ratio",
+    "fast_recapture_rate",
+    "complexity_time_corr",
+    "robotic_pacing_score",
+    "avg_move_time",
+    "is_rapid"
+  ],
+  "heuristic_baseline": {
+    "roc_auc": 0.6436,
+    "pr_auc": 0.6124,
+    "brier_score": 0.1849
+  },
+  "models": {
+    "logistic_regression": {
+      "oof_roc_auc": 0.8495,
+      "oof_pr_auc": 0.6533,
+      "oof_brier_score": 0.1471,
+      "oof_raw_roc_auc": 0.8573
+    },
+    "hist_gradient_boosting": {
+      "oof_roc_auc": 0.8827,
+      "oof_pr_auc": 0.7957,
+      "oof_brier_score": 0.1363,
+      "oof_raw_roc_auc": 0.8837
+    }
+  },
+  "selected_model": "hist_gradient_boosting",
+  "logistic_feature_weights": {
+    "is_rapid": 1.1714,
+    "critical_top1_excess": 0.8817,
+    "robotic_pacing_score": 0.8217,
+    "z_peak_top1": -0.7584,
+    "z_accuracy_cp": 0.7518,
+    "avg_move_time": 0.5207,
+    "z_top1_match": -0.4538,
+    "time_iqr_ratio": -0.4058,
+    "fast_recapture_rate": 0.367,
+    "avg_wp_loss": 0.3442,
+    "time_cv": 0.3022,
+    "z_accuracy_wp": -0.2583,
+    "z_peak_wp": 0.2018,
+    "top1_pct": 0.1608,
+    "peak3_wp_loss": 0.0842,
+    "complexity_time_corr": 0.0235
+  }
+}

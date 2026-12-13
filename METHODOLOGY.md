@@ -6,10 +6,12 @@ This document describes the end-to-end data flow, feature engineering, statistic
 
 ## 1. System Architecture & Data Flow
 
+The codebase shares a single core package under `src/chess_fairplay/` (`config.py`, `engine.py`, `lichess_client.py`, `scoring.py`) so path resolution, Stockfish MultiPV evaluation, Win Probability Loss, clock parsing, and scoring formulas are never duplicated across scripts.
+
 The project is split into three workflows:
-1. **Offline Baseline Calibration (`00_build_baseline.py`):** Builds an out-of-sample reference distribution from 10,000 Lichess Blitz and Rapid games.
-2. **Batch Detection Pipeline (`run_pipeline.py` -> `01a` through `04`):** Collects cohorts, evaluates moves with Stockfish, computes cross-sectional risk scores in DuckDB, and exports a standalone offline HTML dashboard.
-3. **On-Demand Player Investigation (`check_player.py` / `player_window.py`):** Evaluates a single Lichess account against both the population baseline and the player's own historical games without mutating batch pipeline artifacts.
+1. **Offline Baseline Calibration (`00_build_baseline.py`):** Builds an out-of-sample reference distribution across 6 expanded Elo brackets (`under_1200` through `2400_plus`) using parallel `ProcessPoolExecutor` Stockfish workers (`40,000` nodes, `MultiPV=2`, `ply > 16`).
+2. **Batch Detection Pipeline (`run_pipeline.py` -> `01a` through `04`):** Collects cohorts, extracts moves incrementally in parallel, computes unified cross-sectional heuristic scores + player-grouped cross-validated calibrated ML probabilities, and exports a standalone offline HTML dashboard.
+3. **On-Demand Player Investigation (`check_player.py` / `player_window.py`):** Evaluates a single Lichess account in parallel against both the population baseline and the player's own historical games without mutating batch pipeline artifacts.
 
 ```text
                         [ Lichess Public API ]
@@ -78,14 +80,16 @@ To prevent in-sample data leakage when scoring `control_0` accounts, population 
   * `move_time_mean`, `move_time_std`
   * `time_cv_mean`, `time_cv_std`: Computed at the **player level** for players with $\ge 25$ evaluated moves (`MIN_CV_MOVES = 25`), where each player's CV is $s_t / \bar{t}$ (`ddof=1`). The standard deviation is floored at `0.15` (fallback defaults `1.15` / `0.25` if a bracket has $< 2$ qualifying players).
 
-Elo brackets are defined identically across `00_build_baseline.py`, `03_risk_scoring.py`, and `check_player.py`:
+Elo brackets are defined identically across `chess_fairplay.engine` and `chess_fairplay.scoring`:
 
 | Bracket Key | Rating Range |
 |---|---|
-| `under_1600` | $\text{Elo} < 1600$ |
-| `1600_1899` | $1600 \le \text{Elo} < 1900$ |
-| `1900_2199` | $1900 \le \text{Elo} < 2200$ |
-| `2200_plus` | $\text{Elo} \ge 2200$ |
+| `under_1200` | $\text{Elo} < 1200$ |
+| `1200_1499` | $1200 \le \text{Elo} < 1500$ |
+| `1500_1799` | $1500 \le \text{Elo} < 1800$ |
+| `1800_2099` | $1800 \le \text{Elo} < 2100$ |
+| `2100_2399` | $2100 \le \text{Elo} < 2400$ |
+| `2400_plus` | $\text{Elo} \ge 2400$ |
 | `global` | Missing/invalid Elo or fallback join |
 
 ### 2.2 Suspect & Control Selection (`01a_fetch_suspects.py`)
@@ -93,11 +97,9 @@ Elo brackets are defined identically across `00_build_baseline.py`, `03_risk_sco
 Scans up to 60 recent Blitz/Rapid Arena tournaments (`nb=300` results each), batch-fetches profiles in chunks of 300, and filters out disabled or `tosViolation` accounts. Targets `80` suspects and `100` controls, downloading up to `GAMES_PER_USER = 30` recent Blitz/Rapid games per selected account.
 
 * **`suspect_0` heuristic scoring (`SUSPECT_SCORE_THRESHOLD = 3`):**
-  * Pre-filter: `total_games >= 15` and at least one of (`base_pts >= 1`, `age_days <= 365`, `best_elo >= 1600`). Up to 350 top candidates (sorted by `best_elo`, then `base_pts`) have their rating history fetched.
-  * **Profile snapshot points:** `age_days <= 180` (+1), `best_elo >= 1800` (+1), `best_elo >= 2100` (+1), `best_elo >= 2400` (+1), `best_prov or best_rd >= 110` (+1), `0 < best_games <= 50` (+1).
-  * **Directional Elo gain points:** Computed across Blitz and Rapid rating histories as the maximum upward trough-to-subsequent-peak gain $\max_{i < j} (r_j - r_i)$ within 30-day and 90-day windows (anchored to the last point prior to the window if available):
-    * 30-day gain $\ge 100$ (+2), else $\ge 75$ (+1).
-    * 90-day gain $\ge 150$ (+2).
+  * **Profile snapshot points:** `age_days <= 180` (+1), `best_prov or best_rd >= 110` (+1), `0 < best_games <= 50` (+1), and at most `+1` contextual point for `best_elo >= 2000`.
+  * **Anti-master-bias gate:** Selection requires at least one genuine behavioral anomaly (`age <= 180d`, provisional/high RD, low games) or directional rating spike (`30d >= 75` or `90d >= 150`) so established clean 2400+ masters are never auto-flagged purely for high Elo.
+  * **Directional Elo gain points:** Computed across Blitz and Rapid rating histories as $\max_{i < j} (r_j - r_i)$ within 30-day and 90-day windows (`30d >= 100`: +2, `30d >= 75`: +1, `90d >= 150`: +2).
 * **`control_0` selection criteria:** `total_games >= 25`, `age_days > 180`, $1400 \le \text{best\_elo} \le 2600$, `best_rd < 100`, `not best_prov`, and not already selected as a suspect.
 
 ### 2.3 Confirmed Reference Cheaters (`01b_fetch_cheaters.py`)
@@ -113,27 +115,27 @@ Uses a snowball BFS crawler (`TARGET_CHEATERS = 50`, `MAX_SEED_USERS = 40`, `GAM
 
 Engine evaluation is shared in structure across `00_build_baseline.py`, `02_extract_features.py` (`MAX_GAMES_PER_FILE = 15`), and `check_player.py`.
 
-### 3.1 Single-Pass Stockfish Evaluation (`NODE_LIMIT = 12000`)
+### 3.1 Parallel MultiPV=2 Stockfish Evaluation (`NODE_LIMIT = 40000`)
 
-Stockfish runs with `Threads = 4`, `Hash = 256` MB, and a fixed search budget of `12,000` nodes per position.
+All evaluation entrypoints (`00_build_baseline.py`, `02_extract_features.py`, and `check_player.py`) use `chess_fairplay.engine` with `ProcessPoolExecutor` workers running deterministic `Threads = 1`, `Hash = 64` MB, `NODE_LIMIT = 40,000`, and `MultiPV = 2` (with explicit `try ... finally: engine.quit()` teardown per worker batch).
 
-* **Opening exclusion:** Moves with `ply <= 10` (first 5 full moves) are skipped to avoid book theory inflating Top-1 match rates.
-* **Centipawn conversion (`score_to_cp`):** Engine scores from the mover's perspective are bounded to $[-10000, 10000]$. Mate in $m$ moves is mapped to:
-  $$\text{cp}(\text{mate } m) = \begin{cases} 10000 - 100|m| & \text{if } m > 0 \\ -10000 + 100|m| & \text{if } m < 0 \end{cases}$$
-* **Pending-move resolution (single-pass optimization):**
-  * If the played move equals Stockfish's first principal-variation move (`pv[0]`), `top1_match = 1` and `cp_loss = 0` immediately (saving a post-move search).
-  * Otherwise (`top1_match = 0`), the move is held as `pending_move` and resolved on the immediate post-move board:
-    $$\text{cp\_loss} = \text{clip}\!\left(\text{best\_cp} - \text{played\_cp},\ 0,\ 1000\right)$$
-  * In `00_build_baseline.py`, `_resolve_pending_move()` explicitly handles terminal boards (checkmate $\to \pm 10000$, stalemate/insufficient material $\to 0$) and reuses the next ply's `engine.analyse()` call when both sides are being evaluated. Any pending move remaining at game end is flushed after the loop.
+* **Opening, decided, and forced-move filtering:**
+  * Opening exclusion: `ply <= 16` (first 8 full moves) are skipped.
+  * Decided positions: `|best_cp| > 350` are flagged (`is_decided = 1`) and excluded from accuracy scoring.
+  * Forced/obvious moves: single legal move (`legal_moves <= 1`) or `MultiPV=2` gap `best_cp - second_cp > 200` are flagged (`is_forced = 1`) and excluded from accuracy scoring while preserving move-time and recapture context.
+  * Critical positions: `is_scorable == 1` with `|best_cp| <= 150` and `multipv_gap_cp <= 120`.
+* **Win Probability transform (`cp_to_win_prob`):**
+  $$\text{WP}(cp) = 50 + 50 \cdot \left(\frac{2}{1 + \exp(-0.00368208 \cdot cp)} - 1\right), \qquad \text{wp\_loss} = \text{clip}\!\big(\text{WP}(\text{best\_cp}) - \text{WP}(\text{played\_cp}),\ 0,\ 100\big)$$
+* **Centipawn conversion (`score_to_cp`):** Explicitly maps `MateGiven` (`#+0`) to `+10000` and `Mate(-0)` to `-10000`, with mate-in-$m$ bounded to $[-10000, 10000]$. Terminal boards (`is_checkmate`, `is_stalemate`, `is_insufficient_material`) are resolved directly in `resolve_pending_move()`.
+* **Incremental caching (`02_extract_features.py`):** Skips already-extracted `(player, game_id)` pairs in `moves_dataset.parquet` unless `--force` is passed.
 
 ### 3.2 Move Time & Speed Classification
 
-* **Speed classification:** Derived from the base seconds of the `TimeControl` header (`base < 480` $\to$ `blitz`, otherwise `rapid`).
+* **Speed classification:** Derived from Lichess estimated duration `base + 40 * increment` (`< 180` bullet, `180-479` blitz, `480-1499` rapid, `>= 1500` classical); non-Blitz/Rapid games are excluded.
 * **Fischer increment parsing (`parse_increment`):** Extracts increment seconds from formats such as `180+2` or `40/180+2` (first time-control period), returning `0.0` for missing or non-finite values.
 * **Elapsed move time:**
   $$\Delta t = \text{prev\_clk} + \text{increment} - \text{curr\_clk}$$
-  * In `00_build_baseline.py`, `compute_move_time()` rejects negative clock-addition anomalies ($\Delta t < -1.0\text{s} \to \text{None}$), clamps remaining values to $\max(0.0, \Delta t)$, and resets `prev_clocks[turn] = clk` on every ply so missing timestamps never cause multi-move drift.
-  * In `02_extract_features.py` and `check_player.py`, `move_time = round(max(0.0, prev_clock + increment - clk), 2)`.
+  * Shared across `00_build_baseline.py`, `02_extract_features.py`, and `check_player.py` via `fairplay_core.compute_move_time()`: rejects negative clock-addition anomalies ($\Delta t < -1.0\text{s} \to \text{None}$), clamps remaining values to $\max(0.0, \Delta t)$, and resets `prev_clock` on every ply so missing timestamps never cause multi-move drift.
 
 ---
 
@@ -171,8 +173,16 @@ where $Z^+ = \max(0, Z)$.
 | Risk Tier | Batch Pipeline (`03_risk_scoring.py`) | Individual Analyzer (`check_player.py`) |
 |---|---|---|
 | `HIGH_RISK` | $\ge 75.0$ | $\ge 75.0$ |
-| `MODERATE_SUSPICION` | $50.0 \le \text{score} < 75.0$ | $45.0 \le \text{score} < 75.0$ |
-| `NORMAL` | $< 50.0$ | $< 45.0$ |
+| `MODERATE_SUSPICION` | $50.0 \le \text{score} < 75.0$ | $50.0 \le \text{score} < 75.0$ |
+| `NORMAL` | $< 50.0$ | $< 50.0$ |
+
+### 4.4 Robust Pacing & Calibrated Supervised Classifier (`chess_fairplay.scoring`)
+
+* **Robust pacing (excluding time scrambles `< 30s`):** Computes discrete-endpoint `[P5, P95]` winsorized `time_cv` (neutralizing single disconnect spikes), non-parametric `time_iqr_ratio`, `fast_recapture_rate` (share of recaptures played in $\le 2.0\text{s}$), and Spearman `complexity_time_corr` between `1 / (1 + multipv_gap_cp / 50)` and `log1p(move_time)`.
+* **Player-grouped CV classifier:** Fits regularized `LogisticRegression` and `HistGradientBoostingClassifier` via `StratifiedGroupKFold(n_splits=5, group=player)` with within-fold Platt calibration. Out-of-fold evaluation on 168 labeled profiles (47 `cheater_1`, 99 `control_0` players; persisted in `data/processed/classifier_eval.json`):
+  * Heuristic baseline: ROC-AUC `0.6436`, PR-AUC `0.6124`, Brier `0.1849`.
+  * Logistic Regression: OOF ROC-AUC `0.8495`, OOF PR-AUC `0.6533`, Brier `0.1471`.
+  * HistGradientBoosting (selected): **OOF ROC-AUC `0.8827`**, **OOF PR-AUC `0.7957`**, **Brier `0.1363`**.
 
 Validation metrics printed by `03_risk_scoring.py` compute **Control FPR** as the percentage of `control_0` profiles with `risk_tier != 'NORMAL'` (counting both `MODERATE_SUSPICION` and `HIGH_RISK`), and **Cheater FNR** as the percentage of `cheater_1` profiles classified as `NORMAL`.
 
@@ -237,5 +247,4 @@ Neither `04_visualize_analysis.py` nor `player_window.py` duplicates scoring log
 ### Current Implementation Limitations
 * **Top-1 zero-loss shortcut:** Moves matching `pv[0]` are assigned `cp_loss = 0` without a post-move search; minor search-horizon noise at 12,000 nodes can slightly understate true centipawn loss.
 * **Label noise in reference cohorts:** `control_0` accounts are selected via profile heuristics (not verified clean), `suspect_0` are exploratory candidates, and `cheater_1` accounts closed for ToS violations may not have cheated in every sampled game.
-* **Minor `order_bias` operator discrepancy in `check_player.py`:** In `src/03_risk_scoring.py`, the Best-3 order-statistic term multiplies `SQRT(peak3_games) * 1.05 * SQRT(LN(eligible_games / peak3_games))`, whereas `src/check_player.py` currently uses subtraction (`np.sqrt(peak3_games) - 1.05 - np.sqrt(...)`). This does not affect batch pipeline outputs (`player_risk_ranking.csv` or the HTML dashboard), only individual `check_player.py` lookups with `eligible_games > peak3_games`.
-* **Clock-anomaly handling:** `00_build_baseline.py` rejects negative clock-addition anomalies ($\Delta t < -1.0\text{s}$) and resets the clock anchor on missing timestamps, while `02_extract_features.py` and `check_player.py` clamp negative deltas to `0.0` and retain the last non-null clock.
+* **Critical-move minimum sample:** `critical_top1_pct` requires at least `MIN_CRITICAL_MOVES = 10` critical positions (`|best_cp| <= 150`, `move_number > 12`); otherwise it returns `NULL` and falls back to overall `top1_pct` to prevent small-sample spikes.

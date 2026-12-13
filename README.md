@@ -31,15 +31,16 @@ The project uses two complementary approaches:
 |---|---|
 | Python | Data collection, processing, and analysis |
 | python-chess | PGN parsing and chess position handling |
-| Stockfish | Move evaluation and engine comparison |
-| Pandas | Data manipulation |
-| NumPy | Numerical calculations |
-| DuckDB | Analytical queries and risk scoring |
+| Stockfish | Parallel MultiPV=2 move evaluation and engine comparison |
+| Pandas / NumPy | Data manipulation and robust statistical calculations |
+| DuckDB | Analytical enrichment and baseline joins |
 | PyArrow | Parquet file support |
+| scikit-learn | Player-grouped cross-validated classifiers and Platt calibration |
 | Matplotlib | Individual player charts |
 | Plotly | Offline interactive HTML dashboard |
-| Requests | Lichess API requests |
+| Requests | Lichess API requests with retry and backoff |
 | tqdm | Command-line progress indicators |
+| pytest | Automated unit and integration test suite |
 | Tkinter | Cross-platform individual player lookup interface |
 | HTML / CSS / JavaScript | Dashboard interface |
 
@@ -47,16 +48,21 @@ The project uses two complementary approaches:
 
 ```text
 chess-fraud-detection/
-│
 ├── data/
 │   ├── raw/                    # Downloaded PGN files
-│   ├── processed/              # Extracted features and rankings
-│   └── reference/              # Baseline PGNs and statistics
+│   ├── processed/              # Extracted features, rankings, and classifier_eval.json
+│   └── reference/              # Baseline PGNs and baseline_stats.json
 │
 ├── reports/
 │   └── fraud_dashboard.html    # Standalone offline interactive dashboard
 │
 ├── src/
+│   ├── chess_fairplay/         # Shared core package (single source of truth)
+│   │   ├── __init__.py
+│   │   ├── config.py           # Canonical paths, .env loading, Stockfish resolution
+│   │   ├── engine.py           # Parallel Stockfish MultiPV=2, Win Prob Loss, clock parsing
+│   │   ├── lichess_client.py   # Shared Lichess HTTP client with retry/rate-limit handling
+│   │   └── scoring.py          # Unified cross-sectional, temporal, and CV classifier scoring
 │   ├── 00_build_baseline.py
 │   ├── 01a_fetch_suspects.py
 │   ├── 01b_fetch_cheaters.py
@@ -67,12 +73,18 @@ chess-fraud-detection/
 │   ├── player_window.py
 │   └── run_pipeline.py
 │
+├── tests/                      # Automated pytest suite
+│   ├── conftest.py
+│   ├── test_fairplay_core.py
+│   └── test_extraction_and_scoring.py
+│
 ├── stockfish/                  # Optional local Stockfish binary location
 │   └── stockfish.exe           # (or `stockfish` on macOS/Linux)
 │
 ├── .env.example                # Template for optional Lichess token and Stockfish path
 ├── launch_lookup.bat           # Windows convenience launcher for player_window.py
 ├── requirements.txt
+├── METHODOLOGY.md
 └── README.md
 ```
 
@@ -86,10 +98,9 @@ The main pipeline consists of five sequential scripts, preceded by a separate ba
 
 Builds the statistical reference dataset used by the scoring system.
 
-- Collects **10,000 Blitz and Rapid games** (5,000 per time control) from Lichess tournaments and active players.
-- Filters games based on clock availability, player ratings, and eligible account titles.
-- Evaluates positions with Stockfish using a 12,000-node limit, accounting for Fischer time-control increments and filtering out clock anomalies or missing timestamps.
-- Calculates and persists out-of-sample reference statistics by time control and Elo bracket (along with global benchmarks), including uncapped centipawn loss, capped centipawn loss (`capped_cp_loss`), Top-1 match rate, move time, and player-level move-time consistency (`time_cv`).
+- Collects Blitz and Rapid games from Lichess tournaments and active players across the full rating spectrum (`min_elo = 800`, including `--supplement-low-elo` for `<1500` brackets).
+- Evaluates positions in parallel via `ProcessPoolExecutor` (`N` workers x `Threads=1, Hash=64 MB`) using Stockfish at **40,000 nodes with `MultiPV=2`**, excluding the opening (`ply <= 16`), decided positions (`|best_cp| > 350`), and forced moves (`MultiPV` gap > 200 CP or single legal move).
+- Persists out-of-sample reference statistics across 6 expanded Elo brackets (`under_1200`, `1200_1499`, `1500_1799`, `1800_2099`, `2100_2399`, `2400_plus`) plus `global`, including Win Probability Loss (`wp_loss`, `capped_wp_loss`), centipawn loss, Top-1 match rate, dedicated critical-position Top-1 benchmarks (`critical_top1_mean`), discrete winsorized `time_cv`, `time_iqr_ratio`, `fast_recapture_rate`, and `complexity_time_corr`.
 
 The resulting files are stored in:
 
@@ -97,7 +108,7 @@ The resulting files are stored in:
 - `data/reference/baseline_rapid_5k.pgn`
 - `data/reference/baseline_stats.json`
 
-The script avoids rebuilding an existing baseline unless `--force` is supplied.
+The script avoids rebuilding an existing baseline unless `--force` or `--calibrate-only` is supplied.
 
 ### 1. Suspect and Control Collection
 
@@ -163,73 +174,39 @@ Recent Blitz and Rapid games are then downloaded for each collected account.
 
 `02_extract_features.py`
 
-Processes the collected PGN files and evaluates individual player moves using Stockfish.
+Processes the collected PGN files and evaluates individual player moves in parallel using `chess_fairplay.engine` (`N` workers x `Threads=1, Hash=64 MB`, **40,000 nodes**, **`MultiPV=2`**).
 
-The script scans the raw data directory recursively, identifies each player's group from the file name, and processes up to 15 games per PGN file.
-
-The first 10 plies of each game are excluded to reduce the influence of opening theory.
+- Scans `data/raw/` recursively, filters to valid Blitz/Rapid games using Lichess's official duration rule (`base + 40 * increment`), and processes up to 15 games per PGN file.
+- Supports **incremental PGN caching** by default (skipping already-extracted `(player, game_id)` pairs unless `--force` is passed).
+- Excludes opening theory (`ply <= 16`) and flags decided positions (`|best_cp| > 350`) and forced moves (`multipv_gap_cp > 200` or single legal move) so accuracy metrics are computed strictly on meaningful non-forced decisions while retaining timing/recapture context.
 
 **Extracted features**
 
 | Feature | Description |
 |---|---|
-| Centipawn Loss | Difference between the best engine evaluation and the evaluation after the played move. |
-| Top-1 Match | Whether the played move matches Stockfish's first-choice move. |
-| Move Time | Elapsed seconds spent on the move, calculated from PGN clock annotations while accounting for Fischer time-control increments and filtering out clock anomalies or missing timestamps. |
-| Best CP | Engine evaluation of the position before the move. |
-| Player Elo | Rating of the player being analyzed. |
-| Opponent Elo | Rating of the opponent. |
-| Speed | Blitz or Rapid classification based on the time control. |
-
-Stockfish uses a 12,000-node search limit.
-
-The extraction process evaluates the played move after the move has been made when it does not match the engine's first choice. Moves matching the first choice are assigned zero centipawn loss directly.
+| Win Probability Loss (`wp_loss`) | Logistic Win Probability drop (0-100%) between the best move and played move. |
+| Centipawn Loss (`cp_loss`) | Difference between the best engine evaluation and the evaluation after the played move (with terminal checkmate/stalemate handling). |
+| Top-1 Match | Whether the played move matches Stockfish's first-choice move on scorable positions. |
+| MultiPV Gap (`multipv_gap_cp`) | Evaluation gap between Stockfish's #1 and #2 moves (used for forced-move filtering and complexity-time correlation). |
+| Move Time & Pacing Flags | Elapsed seconds accounting for Fischer increments and rejecting negative clock-addition anomalies, plus `is_recapture` and `is_time_scramble` (`clock < 30s`). |
+| Best CP / Elo / Speed | Pre-move evaluation, player/opponent Elo, and Blitz/Rapid classification. |
 
 The resulting move-level dataset is saved as:
 
 - `data/processed/moves_dataset.parquet`
 
-### 4. Risk Scoring
+### 4. Risk Scoring & Calibrated Classifier
 
 `03_risk_scoring.py`
 
-Uses DuckDB to aggregate move-level data, compare player behavior against the out-of-sample baseline in `baseline_stats.json`, and calculate a composite risk score.
-
-Players are evaluated separately by speed and Elo bracket.
+Delegates to `chess_fairplay.scoring` to enrich moves against `baseline_stats.json` across the 6 expanded Elo brackets, compute the cross-sectional heuristic score, and fit player-grouped cross-validated classifiers.
 
 **Feature aggregation**
 
-The script calculates:
+- Accuracy (scorable moves only): `avg_wp_loss`, `avg_cp_loss`, `top1_pct`, Best-3 game burst metrics (`peak3_wp_loss`, `peak3_top1_pct` with order-statistic bias adjustment), and `critical_top1_pct` (requiring at least 10 critical moves and compared against dedicated critical-position baselines).
+- Robust pacing (excluding time scrambles `< 30s`): discrete-endpoint winsorized `time_cv`, `time_iqr_ratio`, `fast_recapture_rate`, and Spearman `complexity_time_corr`.
 
-- Average centipawn loss.
-- Capped average centipawn loss (`capped_cp_loss`).
-- Top-1 engine agreement.
-- Top-1 agreement in selected critical positions.
-- Average move time.
-- Move-time coefficient of variation (`time_cv`).
-
-The analysis requires at least 25 evaluated moves per player and speed category.
-
-**Selective engine-use indicators**
-
-The script also aggregates statistics at game level and identifies each player's three strongest games according to centipawn loss and Top-1 agreement (`peak3_cp_loss` and `peak3_top1_pct`).
-
-Best-3 game Z-scores are adjusted for order-statistic bias so that measuring peak performance across a larger sample of games does not artificially inflate anomaly scores.
-
-**Statistical comparison**
-
-Player metrics are compared against the corresponding control baseline using standardized deviations (Z-scores).
-
-The scoring model considers four components:
-
-1. Overall accuracy deviations from the baseline (using synchronized `capped_cp_loss` benchmarks).
-2. Engine agreement in the three strongest games.
-3. Accuracy in selected critical positions.
-4. Unusually consistent move timing (compared against persisted out-of-sample `time_cv` benchmarks), with greater weight when accuracy indicators are also elevated.
-
-The resulting `fraud_risk_score` ranges from 0 to 100.
-
-**Risk tiers**
+**Risk tiers (unified across batch and individual lookup)**
 
 | Risk Tier | Score |
 |---|---|
@@ -237,12 +214,15 @@ The resulting `fraud_risk_score` ranges from 0 to 100.
 | MODERATE_SUSPICION | 50-74.9 |
 | NORMAL | 0-49.9 |
 
-These thresholds belong to the main batch scoring pipeline. The individual analysis tool uses a different moderate-suspicion threshold.
+**Player-grouped cross-validated ML evaluation**
+
+Fits regularized `LogisticRegression` and `HistGradientBoostingClassifier` pipelines under `StratifiedGroupKFold(n_splits=5, group=player)` with within-fold Platt scaling so labeled profiles receive leak-free out-of-fold calibrated probabilities (`ml_cheating_prob` / `ml_risk_score`).
 
 **Outputs:**
 
 - `data/processed/scored_moves.parquet`
 - `data/processed/player_risk_ranking.csv`
+- `data/processed/classifier_eval.json`
 
 ### 5. Interactive Dashboard
 
@@ -304,13 +284,13 @@ By default, the temporal analysis requires at least 12 historical games and 6 re
 
 When sufficient history is available, the final risk score can incorporate both the cross-sectional score and the temporal anomaly score.
 
-The individual analyzer uses these risk thresholds:
+The individual analyzer uses the same unified risk thresholds as the batch pipeline:
 
 | Risk Tier | Score |
 |---|---|
 | HIGH_RISK | 75-100 |
-| MODERATE_SUSPICION | 45-74.9 |
-| NORMAL | 0-44.9 |
+| MODERATE_SUSPICION | 50-74.9 |
+| NORMAL | 0-49.9 |
 
 **Output:**
 
@@ -346,23 +326,30 @@ Windows-only convenience launcher for the individual player interface.
 
 It runs `src/player_window.py` using the project's virtual environment when available, falling back to the system Python installation otherwise. On macOS and Linux, launch the app directly with `python src/player_window.py`.
 
-## Validation
+## Validation & Benchmark Results
 
-The main scoring pipeline calculates reference error indicators using the selected control and confirmed reference-cheater groups.
+The main scoring pipeline evaluates both heuristic tier rates and leak-free out-of-fold ML classification (`StratifiedGroupKFold(n_splits=5, group=player)`, 168 labeled profiles across 47 `cheater_1` and 99 `control_0` players, calibrated against 3,000 out-of-sample baseline games at 40,000 nodes `MultiPV=2`):
 
-- **False Positive Rate (FPR):** Percentage of eligible `control_0` profiles flagged above the normal risk tier.
-- **False Negative Rate (FNR):** Percentage of eligible `cheater_1` profiles classified as normal.
+| Model / Scorer | OOF ROC-AUC | OOF PR-AUC | Brier Score |
+|---|---|---|---|
+| Heuristic Risk Score (`fraud_risk_score`) | `0.6436` | `0.6124` | `0.1849` |
+| Regularized Logistic Regression (Platt calibrated) | `0.8495` | `0.6533` | `0.1471` |
+| HistGradientBoosting (Platt calibrated, selected) | **`0.8827`** | **`0.7957`** | **`0.1363`** |
 
-Moderate suspicion and high risk are both counted as flagged profiles for the FPR calculation.
+**Heuristic cohort tier breakdown (253 scored profiles across all 230 raw PGNs):**
 
-These indicators are calculated on profiles that meet the minimum evaluated-move requirement. They describe performance on the selected samples and should not be interpreted as estimates of real-world detection accuracy.
+- `control_0` (118 profiles): **0.0%** `HIGH_RISK` (0/118), **0.8%** flagged `!= NORMAL` (1/118).
+- `cheater_1` (50 profiles): **18.0%** `HIGH_RISK` (9/50), **28.0%** flagged `!= NORMAL` (14/50). Note that Lichess `tosViolation` includes non-engine offenses and intermittent cheating across games.
+- `suspect_0` (85 profiles): **2.4%** `HIGH_RISK` (2/85), **4.7%** flagged `!= NORMAL` (4/85).
+
+These indicators describe performance on the selected samples and should not be interpreted as estimates of real-world detection accuracy.
 
 ## Installation
 
 Clone the repository:
 
 ```bash
-git clone [https://github.com/TotoPalacios/chess-fraud-detection.git](https://github.com/TotoPalacios/chess-fraud-detection.git)
+git clone https://github.com/TotoPalacios/chess-fraud-detection.git
 cd chess-fraud-detection
 ```
 
@@ -397,6 +384,7 @@ pandas
 numpy
 duckdb
 pyarrow
+scikit-learn
 matplotlib
 plotly
 requests
@@ -437,7 +425,15 @@ The scripts resolve the Stockfish binary automatically across Windows, macOS, an
 3. System `PATH` lookup (`stockfish` / `stockfish.exe`).
 4. Common Unix / macOS install locations (`/opt/homebrew/bin/stockfish`, `/usr/local/bin/stockfish`, `/usr/games/stockfish`, `/usr/bin/stockfish`).
 
-The baseline and feature-extraction scripts use a 12,000-node search limit, configured with 4 threads and a 256 MB hash allocation where supported.
+The baseline, feature-extraction, and individual lookup scripts run deterministic parallel Stockfish workers (`N` workers x `Threads=1, Hash=64 MB`) at a **40,000-node** `MultiPV=2` search limit.
+
+## Testing
+
+Run the automated `pytest` unit and integration suite:
+
+```bash
+pytest -v
+```
 
 ## Usage
 

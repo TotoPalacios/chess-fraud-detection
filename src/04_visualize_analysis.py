@@ -1,22 +1,47 @@
 import os
+import sys
+import html
 import json
 import hashlib
+import argparse
 import webbrowser
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
+from plotly.offline import get_plotlyjs
+
+_SRC_DIR = str(Path(__file__).resolve().parent)
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
+from chess_fairplay.config import (
+    DASHBOARD_HTML as _DASHBOARD_HTML,
+    MOVES_PARQUET as _MOVES_PARQUET,
+    RANKING_CSV as _RANKING_CSV,
+    REPORTS_DIR,
+)
 
 
 # ==============================================================================
 # CONFIGURATION
 # ==============================================================================
 
-RANKING_CSV = "data/processed/player_risk_ranking.csv"
-MOVES_PARQUET = "data/processed/moves_dataset.parquet"
-OUT_HTML = "reports/fraud_dashboard.html"
+RANKING_CSV = str(_RANKING_CSV)
+MOVES_PARQUET = str(_MOVES_PARQUET)
+OUT_HTML = str(_DASHBOARD_HTML)
 
-os.makedirs("reports", exist_ok=True)
+os.makedirs(REPORTS_DIR, exist_ok=True)
+
+# Unified design system palette
+BG_COLOR = "#231F20"
+CARD_COLOR = "#231F20"
+SEC_SURFACE = "#2E2A2B"
+TEXT_PRIMARY = "#F9FAFB"
+TEXT_SECONDARY = "#E5E7EB"
+BORDER_COLOR = "#374151"
+GRID_COLOR = "rgba(55, 65, 81, 0.45)"
+INTERACTION_COLOR = "#74ACDF"
 
 PALETTE = {
     "control_0": "#6AA746",
@@ -30,13 +55,20 @@ FILL_PALETTE = {
     "cheater_1": "rgba(226, 33, 28, 0.22)",
 }
 
-INTERACTION_COLOR = "#74ACDF"
-
 LABELS = {
     "control_0": "Legit",
     "suspect_0": "Suspects (New +2000 / Spikes)",
     "cheater_1": "Confirmed Cheaters (ToS Closed)",
 }
+
+SHORT_LABELS = {
+    "control_0": "Legit",
+    "suspect_0": "Suspect",
+    "cheater_1": "Cheater",
+}
+
+CLUSTER_X_MAX = 65.0
+CLUSTER_Y_MAX = 2.6
 
 
 # ==============================================================================
@@ -123,6 +155,9 @@ def build_summary_kpis(df_players: pd.DataFrame, df_moves: pd.DataFrame) -> dict
         "total_moves": f"{total_moves:,}",
         "total_profiles": total_profiles,
         "unique_players": unique_players,
+        "n_controls": n_controls,
+        "n_suspects": n_suspects,
+        "n_cheaters": n_cheaters,
         "cheater_recall_pct": f"{cheater_recall_pct:.1f}%",
         "cheater_sub": f"{cheater_flagged}/{n_cheaters} flagged ({cheater_high_pct:.1f}% High Risk)",
         "suspect_high_pct": f"{suspect_high_pct:.1f}%",
@@ -170,7 +205,7 @@ def build_player_time_curves(df_moves: pd.DataFrame) -> dict:
             "mean": round(float(times.mean()), 2),
             "instant_pct": round(float((times <= 1).mean() * 100.0), 1),
             "pause_pct": round(float(((times >= 4) & (times <= 8)).mean() * 100.0), 1),
-            "n": int(len(times))
+            "n": int(len(times)),
         }
     return curves
 
@@ -210,12 +245,12 @@ def build_speed_time_baselines(df_moves: pd.DataFrame) -> dict:
         if ctrl:
             summary_lines.append(
                 f"<span style='color:#6AA746'><b>Legit ({speed.upper()}):</b></span> "
-                f"Avg {ctrl['mean']:.2f}s | Med {ctrl['median']:.2f}s | ≤1s: {ctrl['instant_pct']:.1f}% | 4-8s: {ctrl['pause_pct']:.1f}%"
+                f"Avg {ctrl['mean']:.2f}s | Med {ctrl['median']:.2f}s | <=1s: {ctrl['instant_pct']:.1f}% | 4-8s: {ctrl['pause_pct']:.1f}%"
             )
         if cht:
             summary_lines.append(
                 f"<span style='color:#E2211C'><b>Cheater ({speed.upper()}):</b></span> "
-                f"Avg {cht['mean']:.2f}s | Med {cht['median']:.2f}s | ≤1s: {cht['instant_pct']:.1f}% | 4-8s: {cht['pause_pct']:.1f}%"
+                f"Avg {cht['mean']:.2f}s | Med {cht['median']:.2f}s | <=1s: {cht['instant_pct']:.1f}% | 4-8s: {cht['pause_pct']:.1f}%"
             )
 
         result[speed] = {
@@ -244,7 +279,7 @@ def build_cohort_game_accuracy(df_moves: pd.DataFrame, df_players: pd.DataFrame)
             if c in cohort_means:
                 result[c] = {
                     "avg_pct": round(float(cohort_means[c]["mean"]), 2),
-                    "games_n": int(cohort_means[c]["count"])
+                    "games_n": int(cohort_means[c]["count"]),
                 }
 
     for c in ["control_0", "suspect_0", "cheater_1"]:
@@ -253,364 +288,796 @@ def build_cohort_game_accuracy(df_moves: pd.DataFrame, df_players: pd.DataFrame)
             if not sub.empty:
                 result[c] = {
                     "avg_pct": round(float(sub.mean()), 2),
-                    "games_n": int(len(sub))
+                    "games_n": int(len(sub)),
                 }
     return result
 
 
 # ==============================================================================
-# 2. PLOTLY CHARTS + INTERACTIVE DRILL-DOWN, PII MASKING & TABLE
+# 2. SHARED CHART STYLING & HTML APPLICATION SHELL
 # ==============================================================================
 
-HTML_SHELL = """<!DOCTYPE html>
+def _escape_plotly_text(value) -> str:
+    """Escape only XML characters (&, <, >) for Plotly SVG hover text and annotations."""
+    return html.escape(str(value if value is not None else ""), quote=False)
+
+
+def _safe_json_for_script(json_str: str) -> str:
+    """Escape closing script sequences before injecting JSON into an inline <script> tag."""
+    return json_str.replace("</", "<\\/")
+
+
+def _base_chart_layout(height: int, margin: dict | None = None) -> dict:
+    """Return consistent Plotly layout defaults matching the unified dark palette."""
+    return dict(
+        template="plotly_dark",
+        autosize=True,
+        height=height,
+        paper_bgcolor=CARD_COLOR,
+        plot_bgcolor=CARD_COLOR,
+        hovermode="closest",
+        font=dict(
+            family='-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+            size=12,
+            color=TEXT_PRIMARY,
+        ),
+        hoverlabel=dict(
+            bgcolor=SEC_SURFACE,
+            bordercolor=BORDER_COLOR,
+            align="left",
+            font=dict(color=TEXT_PRIMARY, size=11.5),
+        ),
+        margin=margin or dict(t=18, b=48, l=56, r=24),
+    )
+
+
+HTML_SHELL = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Chess Fair-Play Anomaly Detection</title>
 <style>
+  :root {
+    --bg: #231F20;
+    --surface: #231F20;
+    --surface-2: #2E2A2B;
+    --border: #374151;
+    --text-primary: #F9FAFB;
+    --text-secondary: #E5E7EB;
+    --accent: #74ACDF;
+    --cheater: #E2211C;
+    --suspicious: #F6B40E;
+    --legit: #6AA746;
+  }
+
   *, *::before, *::after {
     box-sizing: border-box;
   }
+
   html {
     font-size: 16px;
     -webkit-text-size-adjust: 100%;
   }
+
   body {
     margin: 0;
-    padding: clamp(0.75rem, 1.8vw, 1.5rem) clamp(0.75rem, 2.2vw, 1.75rem) clamp(1.75rem, 3vw, 3rem);
-    background-color: #111827;
-    color: #F9FAFB;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    cursor: default;
+    padding: 0;
+    background-color: var(--bg);
+    color: var(--text-primary);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    line-height: 1.45;
     overflow-x: hidden;
-    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
   }
-  button, a, .exec-kpi-card, .updatemenu-button, .updatemenu-button * {
-    cursor: pointer !important;
+
+  button, a, select, .kpi-card {
+    cursor: pointer;
   }
+
   input[type="text"] {
     cursor: text;
   }
-  .updatemenu-button rect {
-    transition: fill 0.15s ease, stroke 0.15s ease;
+
+  .app-shell {
+    max-width: 1580px;
+    margin: 0 auto;
+    padding: clamp(1rem, 2vw, 1.75rem) clamp(0.9rem, 2.4vw, 2rem) 3rem;
   }
-  .exec-kpi-bar {
+
+  /* Top Application Header */
+  .app-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 1rem 1.5rem;
+    padding-bottom: 1.15rem;
+    margin-bottom: 1.25rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .brand-block {
+    min-width: 0;
+    flex: 1 1 22rem;
+  }
+
+  .brand-eyebrow {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--accent);
+    margin-bottom: 0.25rem;
+  }
+
+  .brand-title {
+    margin: 0;
+    font-size: clamp(1.35rem, 2.2vw, 1.8rem);
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    color: var(--text-primary);
+    line-height: 1.2;
+  }
+
+  .brand-subtitle {
+    margin: 0.3rem 0 0;
+    font-size: 0.86rem;
+    color: var(--text-secondary);
+  }
+
+  .header-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem 0.9rem;
+  }
+
+  .btn-control {
+    background-color: var(--surface-2);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 0.45rem;
+    padding: 0.48rem 0.85rem;
+    font-size: 0.78rem;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+  }
+
+  .btn-control:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .btn-control.active {
+    border-color: var(--accent);
+    background-color: rgba(116, 172, 223, 0.16);
+    color: var(--accent);
+  }
+
+  /* Executive KPI Strip */
+  .section-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.65rem;
+  }
+
+  .section-label {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: var(--text-secondary);
+  }
+
+  .kpi-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 15.5rem), 1fr));
+    gap: 0.9rem;
+    margin-bottom: 1.25rem;
+  }
+
+  .kpi-card {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    border-top-width: 3px;
+    border-radius: 0.65rem;
+    padding: 1rem 1.15rem;
+    min-width: 0;
+    transition: transform 0.14s ease, border-color 0.15s ease, background-color 0.15s ease;
+  }
+
+  .kpi-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--accent);
+    background-color: var(--surface-2);
+  }
+
+  .kpi-card-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.45rem;
+  }
+
+  .kpi-card-label {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-secondary);
+  }
+
+  .kpi-card-hint {
+    font-size: 0.68rem;
+    color: var(--text-secondary);
+    opacity: 0.85;
+  }
+
+  .kpi-card-value {
+    font-size: clamp(1.4rem, 2.1vw, 1.75rem);
+    font-weight: 700;
+    color: var(--text-primary);
+    line-height: 1.15;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .kpi-card-sub {
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+    margin-top: 0.4rem;
+    line-height: 1.35;
+  }
+
+  /* Chart Cards Grid */
+  .charts-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 1.15rem;
+  }
+
+  .charts-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+    gap: 1.15rem;
+    align-items: stretch;
+  }
+
+  .chart-card {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 0.65rem;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .chart-card-header {
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
     gap: 0.65rem 1rem;
-    margin-bottom: 0.65rem;
+    padding: 0.88rem 1.15rem;
+    background-color: var(--surface-2);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .chart-card-titles {
     min-width: 0;
   }
-  .exec-kpi-caption {
-    font-size: clamp(0.68rem, 0.85vw, 0.78rem);
-    color: #9CA3AF;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    font-weight: 600;
-    min-width: 0;
-    flex: 1 1 18rem;
-  }
-  .btn-mask {
-    background-color: #1F2937;
-    color: #F9FAFB;
-    border: 1px solid #374151;
-    border-radius: 0.375rem;
-    padding: 0.4rem 0.75rem;
-    font-size: clamp(0.72rem, 0.85vw, 0.8rem);
-    font-weight: 600;
-    white-space: nowrap;
-    flex-shrink: 0;
-    transition: border-color 0.15s, background-color 0.15s;
-  }
-  .btn-mask.active {
-    border-color: #74ACDF;
-    background-color: rgba(116, 172, 223, 0.16);
-    color: #74ACDF;
-  }
-  .btn-mask:hover {
-    border-color: #74ACDF;
-  }
-  .exec-kpi-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
-    gap: clamp(0.625rem, 1.1vw, 0.875rem);
-    margin-bottom: clamp(0.85rem, 1.5vw, 1.125rem);
-    width: 100%;
-    min-width: 0;
-  }
-  .exec-kpi-card {
-    background-color: #1F2937;
-    border: 1px solid #374151;
-    border-top-width: 3px;
-    border-radius: 0.625rem;
-    padding: clamp(0.75rem, 1.2vw, 0.95rem) clamp(0.85rem, 1.4vw, 1.125rem);
-    min-width: 0;
-    overflow-wrap: break-word;
-    transition: transform 0.12s, border-color 0.15s;
-  }
-  .exec-kpi-card:hover {
-    transform: translateY(-1px);
-    border-color: #74ACDF;
-  }
-  .exec-kpi-label {
-    font-size: clamp(0.65rem, 0.78vw, 0.72rem);
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: #9CA3AF;
-    margin-bottom: 0.35rem;
-  }
-  .exec-kpi-value {
-    font-size: clamp(1.25rem, 2.0vw, 1.65rem);
+
+  .chart-card-title {
+    margin: 0;
+    font-size: 0.96rem;
     font-weight: 700;
-    color: #F9FAFB;
-    line-height: 1.15;
-  }
-  .exec-kpi-sub {
-    font-size: clamp(0.7rem, 0.85vw, 0.78rem);
-    color: #D1D5DB;
-    margin-top: 0.35rem;
+    color: var(--text-primary);
     line-height: 1.3;
   }
-  .plot-shell {
-    width: 100%;
-    max-width: 100%;
+
+  .chart-card-sub {
+    margin: 0.18rem 0 0;
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+  }
+
+  .chart-card-body {
+    padding: 0.55rem 0.75rem 0.7rem;
+    flex: 1 1 auto;
     min-width: 0;
-    overflow: hidden;
-    border-radius: 0.625rem;
   }
-  .plot-shell .js-plotly-plot,
-  .plot-shell .plot-container,
-  .plot-shell .svg-container {
-    width: 100% !important;
-    max-width: 100% !important;
+
+  .plotly-mount {
+    width: 100%;
+    min-width: 0;
   }
+
+  /* Segmented Switchers (View & Speed) */
+  .segmented-toggle {
+    display: inline-flex;
+    background-color: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 0.45rem;
+    padding: 0.18rem;
+    gap: 0.18rem;
+    flex-shrink: 0;
+  }
+
+  .seg-btn {
+    background: transparent;
+    color: var(--text-secondary);
+    border: 1px solid transparent;
+    border-radius: 0.34rem;
+    padding: 0.34rem 0.82rem;
+    font-size: 0.76rem;
+    font-weight: 600;
+    transition: all 0.14s ease;
+    white-space: nowrap;
+  }
+
+  .seg-btn:hover {
+    color: var(--text-primary);
+  }
+
+  .seg-btn.active {
+    background-color: var(--surface-2);
+    color: var(--text-primary);
+    border-color: var(--accent);
+  }
+
+  /* Chart 1 Interactive Cohort & Outlier Toolbar */
+  .p1-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.6rem 1rem;
+    padding: 0.62rem 1.15rem;
+    background-color: rgba(46, 42, 43, 0.45);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .cohort-toggle-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.48rem;
+  }
+
+  .toolbar-caption {
+    font-size: 0.71rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-secondary);
+    margin-right: 0.15rem;
+  }
+
+  .cohort-pill-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.42rem;
+    background-color: var(--surface-2);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 0.28rem 0.72rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    transition: opacity 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cohort-pill-btn:hover {
+    border-color: var(--accent);
+  }
+
+  .cohort-pill-btn.inactive {
+    opacity: 0.42;
+    background-color: var(--bg);
+    text-decoration: line-through;
+  }
+
+  .cohort-dot {
+    width: 0.56rem;
+    height: 0.56rem;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+
+  .cohort-count {
+    color: var(--text-secondary);
+    font-weight: 500;
+  }
+
+  .btn-reset-cohorts {
+    background: transparent;
+    color: var(--accent);
+    border: 1px solid rgba(116, 172, 223, 0.55);
+    border-radius: 999px;
+    padding: 0.25rem 0.65rem;
+    font-size: 0.72rem;
+    font-weight: 600;
+  }
+
+  .btn-reset-cohorts:hover {
+    background-color: rgba(116, 172, 223, 0.14);
+  }
+
+  .outlier-notice {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    background-color: rgba(116, 172, 223, 0.12);
+    color: var(--text-primary);
+    border: 1px solid rgba(116, 172, 223, 0.45);
+    border-radius: 0.4rem;
+    padding: 0.28rem 0.7rem;
+    font-size: 0.74rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+  }
+
+  .outlier-notice:hover {
+    border-color: var(--accent);
+    background-color: rgba(116, 172, 223, 0.20);
+  }
+
+  .outlier-notice.neutral {
+    background-color: var(--surface-2);
+    border-color: var(--border);
+    color: var(--text-secondary);
+    cursor: default;
+  }
+
+  .outlier-notice.neutral:hover {
+    border-color: var(--border);
+    background-color: var(--surface-2);
+  }
+
+  /* Chart 2 Inline Stats Bar */
+  .p2-stats-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.1rem;
+    padding: 0.6rem 1.15rem;
+    background-color: rgba(46, 42, 43, 0.45);
+    border-bottom: 1px solid var(--border);
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .p2-stat-chip {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .p2-stat-chip strong {
+    font-weight: 700;
+  }
+
+  /* Player Inspector Panel */
   .inspector-card {
-    background-color: #1F2937;
-    border: 1px solid #374151;
-    border-radius: 0.625rem;
-    padding: clamp(0.85rem, 1.4vw, 1.15rem) clamp(0.95rem, 1.6vw, 1.25rem);
-    margin-top: 1rem;
-    width: 100%;
-    min-width: 0;
-    transition: border-color 0.2s;
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 0.65rem;
+    padding: 1rem 1.2rem;
+    margin-top: 1.15rem;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
   }
+
   .inspector-card.active {
-    border-color: #74ACDF;
-    box-shadow: 0 0 0 1px rgba(116, 172, 223, 0.28);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px rgba(116, 172, 223, 0.32);
   }
+
   .inspector-hint {
-    color: #9CA3AF;
-    font-size: clamp(0.78rem, 0.92vw, 0.85rem);
     display: flex;
     align-items: center;
-    gap: 0.5rem;
-    line-height: 1.4;
+    gap: 0.6rem;
+    color: var(--text-secondary);
+    font-size: 0.84rem;
   }
+
+  .hint-dot {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 999px;
+    background-color: var(--accent);
+    flex-shrink: 0;
+  }
+
   .inspector-top {
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
-    gap: 0.65rem 0.85rem;
-    margin-bottom: 0.85rem;
-    padding-bottom: 0.75rem;
-    border-bottom: 1px solid #374151;
-    min-width: 0;
+    gap: 0.75rem 1rem;
+    padding-bottom: 0.85rem;
+    margin-bottom: 0.9rem;
+    border-bottom: 1px solid var(--border);
   }
+
   .inspector-title {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.5rem 0.625rem;
-    font-size: clamp(0.9rem, 1.1vw, 1.05rem);
+    gap: 0.5rem 0.65rem;
+    font-size: 0.95rem;
     font-weight: 700;
-    min-width: 0;
   }
+
   .inspector-identity {
-    font-size: clamp(1rem, 1.25vw, 1.15rem);
+    font-size: 1.12rem;
   }
-  .btn-clear {
-    background-color: #111827;
-    color: #F9FAFB;
-    border: 1px solid #374151;
-    border-radius: 0.375rem;
-    padding: 0.38rem 0.75rem;
-    font-size: clamp(0.72rem, 0.85vw, 0.78rem);
-    white-space: nowrap;
-  }
-  .btn-clear:hover {
-    border-color: #74ACDF;
-    color: #74ACDF;
-  }
-  .kpi-grid {
+
+  .inspector-kpi-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.25rem), 1fr));
-    gap: 0.625rem;
-    width: 100%;
-    min-width: 0;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 11.5rem), 1fr));
+    gap: 0.7rem;
   }
-  .kpi-box {
-    background-color: #111827;
-    border: 1px solid #374151;
+
+  .inspector-kpi-box {
+    background-color: var(--surface-2);
+    border: 1px solid var(--border);
     border-radius: 0.5rem;
-    padding: 0.625rem 0.75rem;
+    padding: 0.72rem 0.85rem;
     min-width: 0;
-    overflow-wrap: break-word;
   }
-  .kpi-label {
-    font-size: clamp(0.65rem, 0.75vw, 0.7rem);
-    color: #9CA3AF;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    margin-bottom: 0.25rem;
-  }
-  .kpi-val {
-    font-size: clamp(0.92rem, 1.15vw, 1.05rem);
+
+  .inspector-kpi-label {
+    font-size: 0.68rem;
     font-weight: 700;
-    color: #F9FAFB;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-bottom: 0.28rem;
   }
-  .kpi-sub {
-    font-size: clamp(0.66rem, 0.78vw, 0.72rem);
-    color: #9CA3AF;
-    margin-top: 0.2rem;
-    line-height: 1.3;
+
+  .inspector-kpi-val {
+    font-size: 1.08rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
   }
+
+  .inspector-kpi-sub {
+    font-size: 0.73rem;
+    color: var(--text-secondary);
+    margin-top: 0.25rem;
+    line-height: 1.35;
+  }
+
+  /* Ranking Table Card */
   .table-card {
-    background-color: #1F2937;
-    border: 1px solid #374151;
-    border-radius: 0.625rem;
-    padding: clamp(0.85rem, 1.5vw, 1.25rem);
-    margin-top: 1rem;
-    width: 100%;
-    min-width: 0;
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 0.65rem;
+    margin-top: 1.15rem;
+    overflow: hidden;
   }
+
   .table-header {
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
     gap: 0.75rem 1rem;
-    margin-bottom: 0.95rem;
-    min-width: 0;
+    padding: 0.95rem 1.2rem;
+    background-color: var(--surface-2);
+    border-bottom: 1px solid var(--border);
   }
-  .table-header h2 {
+
+  .table-header-titles h2 {
     margin: 0;
-    font-size: clamp(0.92rem, 1.15vw, 1.05rem);
-    font-weight: 600;
-    color: #F9FAFB;
-    min-width: 0;
+    font-size: 0.98rem;
+    font-weight: 700;
+    color: var(--text-primary);
   }
+
+  .table-header-titles p {
+    margin: 0.15rem 0 0;
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+  }
+
   .controls {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.55rem;
+    gap: 0.5rem;
     align-items: center;
-    min-width: 0;
     max-width: 100%;
   }
+
   input, select {
-    background-color: #111827;
-    color: #F9FAFB;
-    border: 1px solid #374151;
-    border-radius: 0.375rem;
-    padding: 0.42rem 0.65rem;
-    font-size: clamp(0.75rem, 0.88vw, 0.82rem);
+    background-color: var(--bg);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 0.4rem;
+    padding: 0.44rem 0.7rem;
+    font-size: 0.8rem;
     outline: none;
-    min-width: 0;
-    max-width: 100%;
+    transition: border-color 0.15s ease;
   }
+
+  input::placeholder {
+    color: var(--text-secondary);
+  }
+
   input:focus, select:focus {
-    border-color: #74ACDF;
+    border-color: var(--accent);
   }
+
   .count-badge {
-    font-size: clamp(0.7rem, 0.82vw, 0.78rem);
-    color: #9CA3AF;
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--text-secondary);
     white-space: nowrap;
+    padding-left: 0.25rem;
   }
+
   .table-wrap {
     width: 100%;
-    max-width: 100%;
-    min-width: 0;
     overflow-x: auto;
-    max-height: min(62vh, 34rem);
+    max-height: min(62vh, 36rem);
     overflow-y: auto;
-    border: 1px solid #374151;
-    border-radius: 0.5rem;
     -webkit-overflow-scrolling: touch;
   }
+
   table {
     width: 100%;
     border-collapse: collapse;
-    font-size: clamp(0.75rem, 0.86vw, 0.82rem);
+    font-size: 0.81rem;
     text-align: left;
+    font-variant-numeric: tabular-nums;
   }
+
   thead th {
     position: sticky;
     top: 0;
     z-index: 2;
-    background-color: #273449;
-    color: #F9FAFB;
-    font-weight: 600;
-    padding: 0.62rem 0.72rem;
-    border-bottom: 1px solid #374151;
+    background-color: var(--surface-2);
+    color: var(--text-secondary);
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 0.72rem 0.85rem;
+    border-bottom: 1px solid var(--border);
     cursor: pointer;
     user-select: none;
     white-space: nowrap;
   }
+
   thead th:hover {
-    color: #74ACDF;
+    color: var(--accent);
   }
+
+  thead th .sort-arrow {
+    color: var(--accent);
+    margin-left: 0.25rem;
+    font-size: 0.68rem;
+  }
+
   tbody tr {
-    border-bottom: 1px solid #374151;
+    border-bottom: 1px solid var(--border);
     cursor: pointer;
-    transition: background-color 0.12s;
+    transition: background-color 0.12s ease;
   }
+
   tbody tr:hover {
     background-color: rgba(116, 172, 223, 0.10);
   }
+
   tbody tr.selected-row {
     background-color: rgba(116, 172, 223, 0.18);
-    outline: 1px solid rgba(116, 172, 223, 0.65);
+    box-shadow: inset 3px 0 0 var(--accent);
   }
+
   td {
-    padding: 0.52rem 0.72rem;
+    padding: 0.58rem 0.85rem;
     white-space: nowrap;
+    color: var(--text-primary);
   }
+
+  .score-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .score-bar-track {
+    width: 3.1rem;
+    height: 0.36rem;
+    background-color: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .score-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+  }
+
   a.player-link {
-    color: #74ACDF;
+    color: var(--accent);
     text-decoration: none;
     font-weight: 600;
   }
+
   a.player-link:hover {
     text-decoration: underline;
   }
+
   .masked-id {
-    color: #E5E7EB;
+    color: var(--text-primary);
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-weight: 600;
   }
+
+  /* Semantic Pills & Cohort Text */
   .pill {
-    display: inline-block;
-    padding: 0.15rem 0.5rem;
+    display: inline-flex;
+    align-items: center;
+    padding: 0.18rem 0.58rem;
     border-radius: 999px;
-    font-size: clamp(0.64rem, 0.74vw, 0.7rem);
-    font-weight: 600;
+    font-size: 0.69rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
     white-space: nowrap;
   }
-  .tier-HIGH_RISK { background: rgba(226, 33, 28, 0.22); color: #F9FAFB; border: 1px solid #E2211C; }
-  .tier-MODERATE_SUSPICION { background: rgba(246, 180, 14, 0.22); color: #F9FAFB; border: 1px solid #F6B40E; }
-  .tier-NORMAL { background: rgba(106, 167, 70, 0.20); color: #F9FAFB; border: 1px solid #6AA746; }
-  .pill-interaction { background: rgba(116, 172, 223, 0.20); color: #F9FAFB; border: 1px solid #74ACDF; }
-  .pill-muted { background: rgba(156, 163, 175, 0.14); color: #9CA3AF; border: 1px solid #4B5563; }
-  .cohort-cheater_1 { color: #E2211C; font-weight: 600; }
-  .cohort-suspect_0 { color: #F6B40E; font-weight: 600; }
-  .cohort-control_0 { color: #6AA746; font-weight: 600; }
 
-  @media (max-width: 900px) {
+  .tier-HIGH_RISK {
+    background: rgba(226, 33, 28, 0.20);
+    color: var(--text-primary);
+    border: 1px solid var(--cheater);
+  }
+
+  .tier-MODERATE_SUSPICION {
+    background: rgba(246, 180, 14, 0.20);
+    color: var(--text-primary);
+    border: 1px solid var(--suspicious);
+  }
+
+  .tier-NORMAL {
+    background: rgba(106, 167, 70, 0.18);
+    color: var(--text-primary);
+    border: 1px solid var(--legit);
+  }
+
+  .pill-interaction {
+    background: rgba(116, 172, 223, 0.18);
+    color: var(--text-primary);
+    border: 1px solid var(--accent);
+  }
+
+  .pill-muted {
+    background: rgba(229, 231, 235, 0.14);
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+  }
+
+  .cohort-cheater_1 { color: var(--cheater); font-weight: 600; }
+  .cohort-suspect_0 { color: var(--suspicious); font-weight: 600; }
+  .cohort-control_0 { color: var(--legit); font-weight: 600; }
+
+  @media (max-width: 1120px) {
+    .charts-split {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @media (max-width: 820px) {
     .controls {
       width: 100%;
     }
@@ -620,111 +1087,244 @@ HTML_SHELL = """<!DOCTYPE html>
     }
   }
 </style>
+<script>__PLOTLY_JS__</script>
 </head>
 <body>
 
-<div class="exec-kpi-bar">
-  <span class="exec-kpi-caption">Executive Summary - Evaluated Sample & Cohort Detection Rates (Click Card to Filter Ranking)</span>
-  <button class="btn-mask active" id="maskToggleBtn" onclick="toggleMask()">PII Masking: ON (Anonymized)</button>
-</div>
-
-<div class="exec-kpi-grid">
-  <div class="exec-kpi-card" style="border-top-color: #74ACDF;" onclick="filterFromKpi('ALL', 'ALL')">
-    <div class="exec-kpi-label">Evaluated Sample Volume</div>
-    <div class="exec-kpi-value">__KPI_GAMES__ Games</div>
-    <div class="exec-kpi-sub">__KPI_MOVES__ moves | __KPI_PROFILES__ profiles (__KPI_PLAYERS__ players)</div>
-  </div>
-  <div class="exec-kpi-card" style="border-top-color: #E2211C;" onclick="filterFromKpi('cheater_1', 'ALL')">
-    <div class="exec-kpi-label">Confirmed Cheater Recall</div>
-    <div class="exec-kpi-value">__KPI_CHEATER_RECALL__</div>
-    <div class="exec-kpi-sub">__KPI_CHEATER_SUB__</div>
-  </div>
-  <div class="exec-kpi-card" style="border-top-color: #F6B40E;" onclick="filterFromKpi('suspect_0', 'HIGH_RISK')">
-    <div class="exec-kpi-label">Active Suspect Flag Rate</div>
-    <div class="exec-kpi-value">__KPI_SUSPECT_RATE__</div>
-    <div class="exec-kpi-sub">__KPI_SUSPECT_SUB__</div>
-  </div>
-  <div class="exec-kpi-card" style="border-top-color: #6AA746;" onclick="filterFromKpi('control_0', 'ALL')">
-    <div class="exec-kpi-label">Control False-Positive Rate</div>
-    <div class="exec-kpi-value">__KPI_CONTROL_FPR__</div>
-    <div class="exec-kpi-sub">__KPI_CONTROL_SUB__</div>
-  </div>
-</div>
-
-<div class="plot-shell" id="plotShell">
-__PLOTLY_DIV__
-</div>
-
-<div class="inspector-card" id="inspectorCard">
-  <div class="inspector-hint" id="inspectorHint">
-    Click any user dot in Charts 1 or 3 (or any row in the ranking below) to highlight their signature across all charts.
-  </div>
-  <div id="inspectorContent" style="display: none;"></div>
-</div>
-
-<div class="table-card" id="rankingCard">
-  <div class="table-header">
-    <h2>5. Player Risk Ranking (Click Headers to Sort / Filter Live)</h2>
-    <div class="controls">
-      <input type="text" id="searchInput" placeholder="Search masked ID (USR-...)..." oninput="renderTable()">
-      <select id="cohortFilter" onchange="renderTable()">
-        <option value="ALL">All Cohorts</option>
-        <option value="suspect_0">Active Suspects</option>
-        <option value="cheater_1">Confirmed Cheaters</option>
-        <option value="control_0">Clean Control</option>
-      </select>
-      <select id="speedFilter" onchange="renderTable()">
-        <option value="ALL">All Speeds</option>
-        <option value="rapid">RAPID</option>
-        <option value="blitz">BLITZ</option>
-      </select>
-      <select id="tierFilter" onchange="renderTable()">
-        <option value="ALL">All Risk Tiers</option>
-        <option value="HIGH_RISK">HIGH RISK</option>
-        <option value="MODERATE_SUSPICION">MODERATE SUSPICION</option>
-        <option value="NORMAL">NORMAL</option>
-      </select>
-      <span class="count-badge" id="rowCount"></span>
+<div class="app-shell" id="appShell">
+  <header class="app-header">
+    <div class="brand-block">
+      <div class="brand-eyebrow">Fair-Play Analytics Platform</div>
+      <h1 class="brand-title">Chess Fair-Play Anomaly Detection</h1>
+      <p class="brand-subtitle">Cross-sectional Stockfish accuracy, move-time consistency, and cohort risk diagnostics</p>
     </div>
+    <div class="header-actions">
+      <button class="btn-control active" id="maskToggleBtn" onclick="toggleMask()">PII Masking: ON (Anonymized)</button>
+    </div>
+  </header>
+
+  <div class="section-bar">
+    <span class="section-label">Executive Summary - Click Any KPI Card to Filter the Ranking Table</span>
   </div>
 
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th onclick="sortBy('player')">Player <span id="sort-player"></span></th>
-          <th onclick="sortBy('cohort')">Cohort <span id="sort-cohort"></span></th>
-          <th onclick="sortBy('speed')">Speed <span id="sort-speed"></span></th>
-          <th onclick="sortBy('max_elo')">Max Elo <span id="sort-max_elo"></span></th>
-          <th onclick="sortBy('moves_analyzed')">Moves <span id="sort-moves_analyzed"></span></th>
-          <th onclick="sortBy('avg_cp_loss')">Avg CP Loss <span id="sort-avg_cp_loss"></span></th>
-          <th onclick="sortBy('baseline_cp_loss')">Baseline CP <span id="sort-baseline_cp_loss"></span></th>
-          <th onclick="sortBy('top1_pct')">Top-1 % <span id="sort-top1_pct"></span></th>
-          <th onclick="sortBy('time_cv')">Time CV <span id="sort-time_cv"></span></th>
-          <th onclick="sortBy('fraud_risk_score')">Risk Score <span id="sort-fraud_risk_score">DESC</span></th>
-          <th onclick="sortBy('risk_tier')">Tier <span id="sort-risk_tier"></span></th>
-        </tr>
-      </thead>
-      <tbody id="tableBody"></tbody>
-    </table>
-  </div>
+  <section class="kpi-strip">
+    <div class="kpi-card" style="border-top-color: #74ACDF;" onclick="filterFromKpi('ALL', 'ALL')">
+      <div class="kpi-card-top">
+        <span class="kpi-card-label">Evaluated Sample Volume</span>
+        <span class="kpi-card-hint">Show All</span>
+      </div>
+      <div class="kpi-card-value">__KPI_GAMES__ Games</div>
+      <div class="kpi-card-sub">__KPI_MOVES__ moves | __KPI_PROFILES__ profiles (__KPI_PLAYERS__ players)</div>
+    </div>
+
+    <div class="kpi-card" style="border-top-color: #E2211C;" onclick="filterFromKpi('cheater_1', 'ALL')">
+      <div class="kpi-card-top">
+        <span class="kpi-card-label">Confirmed Cheater Recall</span>
+        <span class="kpi-card-hint">Filter Cheaters</span>
+      </div>
+      <div class="kpi-card-value">__KPI_CHEATER_RECALL__</div>
+      <div class="kpi-card-sub">__KPI_CHEATER_SUB__</div>
+    </div>
+
+    <div class="kpi-card" style="border-top-color: #F6B40E;" onclick="filterFromKpi('suspect_0', 'HIGH_RISK')">
+      <div class="kpi-card-top">
+        <span class="kpi-card-label">Active Suspect Flag Rate</span>
+        <span class="kpi-card-hint">Filter High Risk</span>
+      </div>
+      <div class="kpi-card-value">__KPI_SUSPECT_RATE__</div>
+      <div class="kpi-card-sub">__KPI_SUSPECT_SUB__</div>
+    </div>
+
+    <div class="kpi-card" style="border-top-color: #6AA746;" onclick="filterFromKpi('control_0', 'ALL')">
+      <div class="kpi-card-top">
+        <span class="kpi-card-label">Control False-Positive Rate</span>
+        <span class="kpi-card-hint">Filter Controls</span>
+      </div>
+      <div class="kpi-card-value">__KPI_CONTROL_FPR__</div>
+      <div class="kpi-card-sub">__KPI_CONTROL_SUB__</div>
+    </div>
+  </section>
+
+  <main class="charts-stack">
+    <section class="chart-card">
+      <div class="chart-card-header">
+        <div class="chart-card-titles">
+          <h2 class="chart-card-title">1. Engine Signature Detection: Move Accuracy vs. Clock Variability</h2>
+          <p class="chart-card-sub">Click any player dot to inspect across all charts; marker size scales with risk score</p>
+        </div>
+        <div class="segmented-toggle" role="group" aria-label="Scatter viewport selector">
+          <button type="button" class="seg-btn active" id="btnViewCluster" onclick="setScatterView('cluster')">Dense Cluster</button>
+          <button type="button" class="seg-btn" id="btnViewFull" onclick="setScatterView('full')">Full View</button>
+        </div>
+      </div>
+      <div class="p1-toolbar">
+        <div class="cohort-toggle-group" role="group" aria-label="Toggle cohort visibility in Charts 1 and 3">
+          <span class="toolbar-caption">Cohorts (Charts 1 &amp; 3):</span>
+          <button type="button" class="cohort-pill-btn" id="toggleCohort-control_0" onclick="toggleCohort('control_0')" aria-pressed="true">
+            <span class="cohort-dot" style="background:#6AA746;"></span>
+            <span>Legit</span>
+            <span class="cohort-count">(__KPI_N_CONTROLS__)</span>
+          </button>
+          <button type="button" class="cohort-pill-btn" id="toggleCohort-suspect_0" onclick="toggleCohort('suspect_0')" aria-pressed="true">
+            <span class="cohort-dot" style="background:#F6B40E;"></span>
+            <span>Suspects</span>
+            <span class="cohort-count">(__KPI_N_SUSPECTS__)</span>
+          </button>
+          <button type="button" class="cohort-pill-btn" id="toggleCohort-cheater_1" onclick="toggleCohort('cheater_1')" aria-pressed="true">
+            <span class="cohort-dot" style="background:#E2211C;"></span>
+            <span>Confirmed Cheaters</span>
+            <span class="cohort-count">(__KPI_N_CHEATERS__)</span>
+          </button>
+          <button type="button" class="btn-reset-cohorts" id="btnResetCohorts" onclick="resetCohorts()" style="display:none;">Show All</button>
+        </div>
+        <button type="button" class="outlier-notice" id="outlierNotice" onclick="handleOutlierNoticeClick()">__INITIAL_OUTLIER_TEXT__</button>
+      </div>
+      <div class="chart-card-body">
+        <div id="chart1" class="plotly-mount"></div>
+      </div>
+    </section>
+
+    <section class="chart-card">
+      <div class="chart-card-header">
+        <div class="chart-card-titles">
+          <h2 class="chart-card-title" id="chart2Title">2. Move-Time Distribution: RAPID Baselines vs. Selected Player</h2>
+          <p class="chart-card-sub">Comparing per-second decision distributions and median move timing by time control</p>
+        </div>
+        <div class="segmented-toggle" role="group" aria-label="Time control selector">
+          <button type="button" class="seg-btn active" id="btnSpeedRapid" onclick="setClockSpeed('rapid')">Rapid</button>
+          <button type="button" class="seg-btn" id="btnSpeedBlitz" onclick="setClockSpeed('blitz')">Blitz</button>
+        </div>
+      </div>
+      <div class="p2-stats-bar" id="p2StatsBar"></div>
+      <div class="chart-card-body">
+        <div id="chart2" class="plotly-mount"></div>
+      </div>
+    </section>
+
+    <div class="charts-split">
+      <section class="chart-card">
+        <div class="chart-card-header">
+          <div class="chart-card-titles">
+            <h2 class="chart-card-title">3. Fraud Risk Score by Cohort &amp; Speed</h2>
+            <p class="chart-card-sub">Distribution quartiles and individual player scores against 50 and 75 risk thresholds</p>
+          </div>
+        </div>
+        <div class="chart-card-body">
+          <div id="chart3" class="plotly-mount"></div>
+        </div>
+      </section>
+
+      <section class="chart-card">
+        <div class="chart-card-header">
+          <div class="chart-card-titles">
+            <h2 class="chart-card-title">4. Total Game Accuracy Average by Cohort</h2>
+            <p class="chart-card-sub">Mean game-level Stockfish Top-1 agreement across cohorts</p>
+          </div>
+        </div>
+        <div class="chart-card-body">
+          <div id="chart4" class="plotly-mount"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <section class="inspector-card" id="inspectorCard">
+    <div class="inspector-hint" id="inspectorHint">
+      <span class="hint-dot"></span>
+      <span>Click any player dot in Charts 1 or 3 (or any row in the ranking table below) to inspect their signature across all charts.</span>
+    </div>
+    <div id="inspectorContent" style="display: none;"></div>
+  </section>
+
+  <section class="table-card" id="rankingCard">
+    <div class="table-header">
+      <div class="table-header-titles">
+        <h2>5. Player Risk Ranking</h2>
+        <p>Click column headers to sort, filter live, or select a row to synchronize charts</p>
+      </div>
+      <div class="controls">
+        <input type="text" id="searchInput" placeholder="Search masked ID (USR-...)..." oninput="renderTable()">
+        <select id="cohortFilter" onchange="renderTable()">
+          <option value="ALL">All Cohorts</option>
+          <option value="suspect_0">Active Suspects</option>
+          <option value="cheater_1">Confirmed Cheaters</option>
+          <option value="control_0">Clean Control</option>
+        </select>
+        <select id="speedFilter" onchange="renderTable()">
+          <option value="ALL">All Speeds</option>
+          <option value="rapid">RAPID</option>
+          <option value="blitz">BLITZ</option>
+        </select>
+        <select id="tierFilter" onchange="renderTable()">
+          <option value="ALL">All Risk Tiers</option>
+          <option value="HIGH_RISK">HIGH RISK</option>
+          <option value="MODERATE_SUSPICION">MODERATE SUSPICION</option>
+          <option value="NORMAL">NORMAL</option>
+        </select>
+        <button type="button" class="btn-control" onclick="resetFilters()">Reset</button>
+        <span class="count-badge" id="rowCount"></span>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th onclick="sortBy('player')">Player <span class="sort-arrow" id="sort-player"></span></th>
+            <th onclick="sortBy('cohort')">Cohort <span class="sort-arrow" id="sort-cohort"></span></th>
+            <th onclick="sortBy('speed')">Speed <span class="sort-arrow" id="sort-speed"></span></th>
+            <th onclick="sortBy('max_elo')">Max Elo <span class="sort-arrow" id="sort-max_elo"></span></th>
+            <th onclick="sortBy('moves_analyzed')">Moves <span class="sort-arrow" id="sort-moves_analyzed"></span></th>
+            <th onclick="sortBy('avg_cp_loss')">Avg CP Loss <span class="sort-arrow" id="sort-avg_cp_loss"></span></th>
+            <th onclick="sortBy('baseline_cp_loss')">Baseline CP <span class="sort-arrow" id="sort-baseline_cp_loss"></span></th>
+            <th onclick="sortBy('top1_pct')">Top-1 % <span class="sort-arrow" id="sort-top1_pct"></span></th>
+            <th onclick="sortBy('time_cv')">Time CV <span class="sort-arrow" id="sort-time_cv"></span></th>
+            <th onclick="sortBy('fraud_risk_score')">Risk Score <span class="sort-arrow" id="sort-fraud_risk_score">&#9660;</span></th>
+            <th onclick="sortBy('risk_tier')">Tier <span class="sort-arrow" id="sort-risk_tier"></span></th>
+          </tr>
+        </thead>
+        <tbody id="tableBody"></tbody>
+      </table>
+    </div>
+  </section>
 </div>
 
 <script>
+  const FIG1_SPEC = __FIG1_JSON__;
+  const FIG2_SPEC = __FIG2_JSON__;
+  const FIG3_SPEC = __FIG3_JSON__;
+  const FIG4_SPEC = __FIG4_JSON__;
+
   const RAW_DATA = __PLAYERS_JSON__;
   const HOVER_MAP = __HOVER_MAP_JSON__;
   const TIME_CURVES = __TIME_CURVES_JSON__;
   const COHORT_GAME_ACCURACY = __COHORT_ACC_JSON__;
   const BASE_Y2_MAX = __BASE_Y2_MAX__;
   const SPEED_BASELINES = __SPEED_BASELINES_JSON__;
+  const P1_VIEWS = __P1_VIEWS_JSON__;
+  const P1_COHORT_TRACES = __P1_COHORT_TRACES_JSON__;
+  const P1_ZONE_ANNS = __P1_ZONE_ANNS_JSON__;
   const P2_TRACES = __P2_TRACES_JSON__;
   const P2_SHAPES = __P2_SHAPES_JSON__;
   const P2_ANNS = __P2_ANNS_JSON__;
+  const P3_COHORT_TRACES = __P3_COHORT_TRACES_JSON__;
+
+  const PLOT_CONFIG = {
+    responsive: true,
+    displaylogo: false,
+    modeBarButtonsToRemove: ["lasso2d", "select2d"]
+  };
 
   const COHORT_LABELS = {
     suspect_0: "Suspect",
     cheater_1: "Cheater",
     control_0: "Legit"
+  };
+
+  const TIER_COLORS = {
+    HIGH_RISK: "#E2211C",
+    MODERATE_SUSPICION: "#F6B40E",
+    NORMAL: "#6AA746"
   };
 
   const P2_TITLES = {
@@ -736,260 +1336,215 @@ __PLOTLY_DIV__
   let sortAsc = false;
   let selectedKey = null;
   let maskEnabled = true;
+  let activeScatterView = "cluster";
   let activeClockSpeed = "rapid";
-  let clockBtnObservers = [];
-  let rafScheduled = false;
   let resizeTimer = null;
-  let lastAppliedWidth = 0;
 
-  function getPlotDiv() {
-    return document.querySelector(".plotly-graph-div");
+  const visibleCohorts = {
+    control_0: true,
+    suspect_0: true,
+    cheater_1: true
+  };
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function escapePlotlyText(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
   }
 
   function getDisplayName(record) {
     return maskEnabled ? record.masked_id : record.player;
   }
 
-  function buildP2SummaryPatch(gd, speed, selectedRecord = null, curve = null) {
-    const patch = {};
-    if (!gd || !gd.layout || !gd.layout.annotations) return patch;
-
-    ["rapid", "blitz"].forEach((spd) => {
-      const idx = gd.layout.annotations.findIndex(a => a && a.name === `p2_stats_${spd}`);
-      if (idx === -1) return;
-
-      const baseHtml = (SPEED_BASELINES[spd] && SPEED_BASELINES[spd].base_summary_html) || "";
-      if (spd === speed && selectedRecord && curve) {
-        const disp = getDisplayName(selectedRecord);
-        const selLine = `<br><span style='color:#74ACDF'><b>${disp}:</b></span> Avg ${curve.mean.toFixed(2)}s | Med ${curve.median.toFixed(2)}s | ≤1s: ${curve.instant_pct.toFixed(1)}% | 4-8s: ${curve.pause_pct.toFixed(1)}%`;
-        patch[`annotations[${idx}].text`] = baseHtml + selLine;
-      } else {
-        patch[`annotations[${idx}].text`] = baseHtml;
-      }
-    });
-
-    return patch;
+  function getSelectedRecord() {
+    if (!selectedKey) return null;
+    const [pLower, sLower] = selectedKey.split("|");
+    return RAW_DATA.find(
+      r => String(r.player).toLowerCase() === pLower && String(r.speed).toLowerCase() === sLower
+    ) || null;
   }
 
-  function computeResponsivePatch(gd, containerWidth) {
-    const w = Math.max(480, Math.round(containerWidth || 1280));
-    const isNarrow = w < 860;
-    const isMedium = w >= 860 && w < 1180;
-    const isWide = w >= 1650;
+  function isOutsideCluster(record) {
+    const xBound = P1_VIEWS.cluster.x_range[1];
+    const yBound = P1_VIEWS.cluster.y_range[1];
+    const xVal = Number(record.scatter_cp_loss ?? record.avg_cp_loss ?? 0);
+    const yVal = Number(record.time_cv ?? 0);
+    return xVal > xBound || yVal > yBound;
+  }
 
-    const mainTitleSize = isNarrow ? 16 : (isMedium ? 20 : (isWide ? 26 : 23));
-    const subTitleSize = isNarrow ? 12.5 : (isMedium ? 14 : (isWide ? 17 : 15.5));
-    const subTitleYShift = isNarrow ? 10 : 12;
-    const axisTitleSize = isNarrow ? 10.5 : (isMedium ? 11.5 : (isWide ? 13 : 12));
-    const tickSize = isNarrow ? 10 : (isMedium ? 11 : (isWide ? 12.5 : 11.5));
-    const annSize = isNarrow ? 9.5 : (isMedium ? 10.5 : (isWide ? 12 : 11));
-    const legendSize = isNarrow ? 10 : (isMedium ? 11 : (isWide ? 13 : 12));
-    const menuFontSize = isNarrow ? 10.5 : (isMedium ? 11.5 : 12);
+  function updateOutlierNotice() {
+    const notice = document.getElementById("outlierNotice");
+    if (!notice) return;
 
-    const chartHeight = isNarrow
-      ? Math.max(1140, Math.round(w * 1.50))
-      : (isMedium ? Math.max(1280, Math.round(w * 1.25)) : (isWide ? 1580 : 1460));
+    const visibleOutliers = RAW_DATA.filter(r => visibleCohorts[r.cohort] && isOutsideCluster(r));
+    const selRec = getSelectedRecord();
+    const selOutside = Boolean(selRec && isOutsideCluster(selRec));
 
-    const stackHeader = w < 1180;
-    const mainTitleText = isNarrow
-      ? "<b>Chess Fair-Play Anomaly Detection:<br>Interactive Diagnostics</b>"
-      : "<b>Chess Fair-Play Anomaly Detection: Interactive Diagnostics</b>";
-
-    const marginTop = isNarrow ? 172 : (stackHeader ? 162 : (isWide ? 148 : 145));
-    const marginLeft = isNarrow ? 44 : 52;
-    const marginRight = isNarrow ? 18 : 28;
-    const marginBottom = isNarrow ? 34 : 38;
-
-    const patch = {
-      autosize: true,
-      height: chartHeight,
-      "title.text": mainTitleText,
-      "title.font.size": mainTitleSize,
-      "title.x": 0.01,
-      "title.y": 0.992,
-      "margin.t": marginTop,
-      "margin.l": marginLeft,
-      "margin.r": marginRight,
-      "margin.b": marginBottom,
-      "font.size": tickSize,
-      "legend.font.size": legendSize,
-      "legend.x": stackHeader ? 0.0 : 1.0,
-      "legend.xanchor": stackHeader ? "left" : "right",
-      "legend.y": isNarrow ? 1.055 : (stackHeader ? 1.048 : 1.045),
-      "legend.yanchor": "bottom",
-      "updatemenus[0].font.size": menuFontSize,
-      "updatemenus[0].x": 1.0,
-      "updatemenus[0].xanchor": "right",
-      "updatemenus[0].y": isNarrow ? 0.634 : 0.638,
-      "updatemenus[0].active": activeClockSpeed === "blitz" ? 1 : 0,
-      "xaxis.title.font.size": axisTitleSize,
-      "xaxis.tickfont.size": tickSize,
-      "yaxis.title.font.size": axisTitleSize,
-      "yaxis.tickfont.size": tickSize,
-      "xaxis2.title.font.size": axisTitleSize,
-      "xaxis2.tickfont.size": tickSize,
-      "yaxis2.title.font.size": axisTitleSize,
-      "yaxis2.tickfont.size": tickSize,
-      "xaxis3.title.font.size": axisTitleSize,
-      "xaxis3.tickfont.size": tickSize,
-      "yaxis3.title.font.size": axisTitleSize,
-      "yaxis3.tickfont.size": tickSize,
-      "xaxis4.title.font.size": axisTitleSize,
-      "xaxis4.tickfont.size": tickSize,
-      "yaxis4.title.font.size": axisTitleSize,
-      "yaxis4.tickfont.size": tickSize,
-      "hoverlabel.font.size": Math.max(11, tickSize)
-    };
-
-    const anns = (gd.layout && gd.layout.annotations) || [];
-    anns.forEach((ann, idx) => {
-      if (!ann) return;
-      if (ann.xref === "paper") {
-        patch[`annotations[${idx}].font.size`] = subTitleSize;
-        patch[`annotations[${idx}].yshift`] = subTitleYShift;
+    if (activeScatterView === "cluster") {
+      const count = visibleOutliers.length;
+      if (count > 0 || selOutside) {
+        notice.classList.remove("neutral");
+        const noun = count === 1 ? "outlier" : "outliers";
+        const selNote = selOutside ? " (incl. selected)" : "";
+        notice.textContent = `${count} ${noun} outside zoom${selNote} - Switch to Full View`;
       } else {
-        patch[`annotations[${idx}].font.size`] = annSize;
+        notice.classList.add("neutral");
+        notice.textContent = "All visible points within Dense Cluster view";
       }
-    });
+    } else {
+      notice.classList.add("neutral");
+      notice.textContent = "Showing Full View (all visible points)";
+    }
+  }
 
-    if (gd.data) {
-      gd.data.forEach((trace, tIdx) => {
-        if (trace && trace.type === "bar" && trace.textfont) {
-          patch[`data[${tIdx}].textfont.size`] = tickSize;
+  function handleOutlierNoticeClick() {
+    if (activeScatterView === "cluster") {
+      setScatterView("full");
+    }
+  }
+
+  function setScatterView(mode) {
+    const target = (mode === "full") ? "full" : "cluster";
+    activeScatterView = target;
+
+    const btnCluster = document.getElementById("btnViewCluster");
+    const btnFull = document.getElementById("btnViewFull");
+    if (btnCluster) btnCluster.classList.toggle("active", target === "cluster");
+    if (btnFull) btnFull.classList.toggle("active", target === "full");
+
+    const gd1 = document.getElementById("chart1");
+    const viewSpec = P1_VIEWS[target];
+    if (gd1 && gd1.data && viewSpec) {
+      const patch = {
+        "xaxis.range": viewSpec.x_range,
+        "yaxis.range": viewSpec.y_range,
+        "xaxis.dtick": viewSpec.x_dtick,
+        "yaxis.dtick": viewSpec.y_dtick
+      };
+      Object.entries(P1_ZONE_ANNS).forEach(([zoneKey, annIdx]) => {
+        const pos = viewSpec.ann_pos && viewSpec.ann_pos[zoneKey];
+        if (pos) {
+          patch[`annotations[${annIdx}].x`] = pos[0];
+          patch[`annotations[${annIdx}].y`] = pos[1];
         }
       });
+      Plotly.relayout(gd1, patch);
     }
 
-    return patch;
+    updateOutlierNotice();
   }
 
-  function applyResponsiveLayout(force = false) {
-    const shell = document.getElementById("plotShell");
-    const gd = getPlotDiv();
-    if (!shell || !gd || !gd.layout) return;
-
-    const currentWidth = Math.round(shell.getBoundingClientRect().width || shell.clientWidth || window.innerWidth);
-    if (!currentWidth) return;
-    if (!force && Math.abs(currentWidth - lastAppliedWidth) < 6) {
-      Plotly.Plots.resize(gd);
-      return;
-    }
-
-    lastAppliedWidth = currentWidth;
-    const fullPatch = computeResponsivePatch(gd, currentWidth);
-    const layoutPatch = {};
-    const barUpdates = [];
-
-    Object.entries(fullPatch).forEach(([k, v]) => {
-      if (k.startsWith("data[")) {
-        const match = k.match(/^data\[(\d+)\]\.(.+)$/);
-        if (match) {
-          barUpdates.push({ idx: Number(match[1]), prop: match[2], val: v });
-        }
-      } else {
-        layoutPatch[k] = v;
+  function syncCohortVisibilityUI() {
+    let anyHidden = false;
+    ["control_0", "suspect_0", "cheater_1"].forEach(cohort => {
+      const isVis = Boolean(visibleCohorts[cohort]);
+      if (!isVis) anyHidden = true;
+      const btn = document.getElementById(`toggleCohort-${cohort}`);
+      if (btn) {
+        btn.classList.toggle("inactive", !isVis);
+        btn.setAttribute("aria-pressed", isVis ? "true" : "false");
       }
     });
 
-    Plotly.relayout(gd, layoutPatch).then(() => {
-      barUpdates.forEach(({ idx, prop, val }) => {
-        Plotly.restyle(gd, { [prop]: val }, [idx]);
-      });
-      Plotly.Plots.resize(gd);
-      syncClockButtonsUI(activeClockSpeed);
-      setTimeout(() => syncClockButtonsUI(activeClockSpeed), 60);
-    });
-  }
-
-  function scheduleResponsiveResize(force = false) {
-    if (resizeTimer) clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => {
-      requestAnimationFrame(() => applyResponsiveLayout(force));
-    }, 90);
-  }
-
-  function applyClockButtonStyles(target) {
-    const gd = getPlotDiv();
-    if (!gd) return;
-    const mode = (target || activeClockSpeed || "rapid").toLowerCase();
-    const isBlitz = mode === "blitz";
-    const btns = gd.querySelectorAll(".updatemenu-button");
-
-    btns.forEach((btn) => {
-      const txt = btn.querySelector("text");
-      const rect = btn.querySelector("rect");
-      const label = (txt ? txt.textContent : "").trim().toLowerCase();
-      const active = (label === "blitz" && isBlitz) || (label === "rapid" && !isBlitz);
-
-      const bg = active ? "#273449" : "#1F2937";
-      const bd = active ? "#74ACDF" : "#374151";
-      const fg = active ? "#F9FAFB" : "#9CA3AF";
-
-      if (rect) {
-        rect.setAttribute("fill", bg);
-        rect.setAttribute("stroke", bd);
-        rect.setAttribute("stroke-width", active ? "2" : "1");
-        rect.style.setProperty("fill", bg, "important");
-        rect.style.setProperty("stroke", bd, "important");
-      }
-      if (txt) {
-        txt.setAttribute("fill", fg);
-        txt.style.setProperty("fill", fg, "important");
-        txt.style.setProperty("color", fg, "important");
-        txt.style.fontWeight = active ? "700" : "500";
-      }
-    });
-  }
-
-  function syncClockButtonsUI(target) {
-    if (target) {
-      activeClockSpeed = String(target).toLowerCase();
+    const resetBtn = document.getElementById("btnResetCohorts");
+    if (resetBtn) {
+      resetBtn.style.display = anyHidden ? "inline-flex" : "none";
     }
-    if (rafScheduled) return;
-    rafScheduled = true;
-    requestAnimationFrame(() => {
-      rafScheduled = false;
-      applyClockButtonStyles(activeClockSpeed);
-    });
   }
 
-  function startClockButtonsObserver() {
-    const gd = getPlotDiv();
-    if (!gd || clockBtnObservers.length > 0) return;
+  function applyCohortVisibilityToCharts(cohort) {
+    const isVis = Boolean(visibleCohorts[cohort]);
 
-    gd.querySelectorAll(".updatemenu-button").forEach((btn) => {
-      const obs = new MutationObserver(() => {
-        syncClockButtonsUI(activeClockSpeed);
-      });
-      obs.observe(btn, {
-        attributes: true,
-        subtree: true,
-        attributeFilter: ["fill", "stroke", "style"]
-      });
-      clockBtnObservers.push(obs);
+    const gd1 = document.getElementById("chart1");
+    if (gd1 && gd1.data && P1_COHORT_TRACES[cohort] != null) {
+      Plotly.restyle(gd1, { visible: [isVis] }, [P1_COHORT_TRACES[cohort]]);
+    }
 
-      btn.addEventListener("mouseout", () => {
-        syncClockButtonsUI(activeClockSpeed);
-        setTimeout(() => syncClockButtonsUI(activeClockSpeed), 80);
-      });
-      btn.addEventListener("mouseup", () => {
-        syncClockButtonsUI(activeClockSpeed);
-        setTimeout(() => syncClockButtonsUI(activeClockSpeed), 80);
-      });
+    const gd3 = document.getElementById("chart3");
+    if (gd3 && gd3.data && Array.isArray(P3_COHORT_TRACES[cohort]) && P3_COHORT_TRACES[cohort].length) {
+      const traceIds = P3_COHORT_TRACES[cohort];
+      Plotly.restyle(gd3, { visible: traceIds.map(() => isVis) }, traceIds);
+    }
+  }
+
+  function toggleCohort(cohort) {
+    if (!(cohort in visibleCohorts)) return;
+    visibleCohorts[cohort] = !visibleCohorts[cohort];
+    syncCohortVisibilityUI();
+    applyCohortVisibilityToCharts(cohort);
+    updateOutlierNotice();
+  }
+
+  function resetCohorts() {
+    ["control_0", "suspect_0", "cheater_1"].forEach(cohort => {
+      visibleCohorts[cohort] = true;
+      applyCohortVisibilityToCharts(cohort);
     });
+    syncCohortVisibilityUI();
+    updateOutlierNotice();
+  }
+
+  function renderP2StatsBar(speed, selectedRecord = null, curve = null) {
+    const bar = document.getElementById("p2StatsBar");
+    if (!bar) return;
+
+    const spd = SPEED_BASELINES[speed] || { cohorts: {} };
+    const ctrl = spd.cohorts ? spd.cohorts.control_0 : null;
+    const cht = spd.cohorts ? spd.cohorts.cheater_1 : null;
+    const chips = [];
+
+    if (ctrl) {
+      chips.push(
+        `<span class="p2-stat-chip"><strong style="color:#6AA746;">Legit (${speed.toUpperCase()}):</strong> ` +
+        `Avg ${ctrl.mean.toFixed(2)}s | Med ${ctrl.median.toFixed(2)}s | &le;1s: ${ctrl.instant_pct.toFixed(1)}% | 4-8s: ${ctrl.pause_pct.toFixed(1)}%</span>`
+      );
+    }
+    if (cht) {
+      chips.push(
+        `<span class="p2-stat-chip"><strong style="color:#E2211C;">Cheater (${speed.toUpperCase()}):</strong> ` +
+        `Avg ${cht.mean.toFixed(2)}s | Med ${cht.median.toFixed(2)}s | &le;1s: ${cht.instant_pct.toFixed(1)}% | 4-8s: ${cht.pause_pct.toFixed(1)}%</span>`
+      );
+    }
+    if (selectedRecord && curve) {
+      const disp = escapeHtml(getDisplayName(selectedRecord));
+      chips.push(
+        `<span class="p2-stat-chip"><strong style="color:#74ACDF;">${disp}:</strong> ` +
+        `Avg ${curve.mean.toFixed(2)}s | Med ${curve.median.toFixed(2)}s | &le;1s: ${curve.instant_pct.toFixed(1)}% | 4-8s: ${curve.pause_pct.toFixed(1)}%</span>`
+      );
+    }
+
+    bar.innerHTML = chips.join("");
   }
 
   function setClockSpeed(speed) {
     const target = (String(speed).toLowerCase() === "blitz") ? "blitz" : "rapid";
     activeClockSpeed = target;
 
-    const gd = getPlotDiv();
-    if (!gd || !gd.data) return;
+    const btnRapid = document.getElementById("btnSpeedRapid");
+    const btnBlitz = document.getElementById("btnSpeedBlitz");
+    if (btnRapid) btnRapid.classList.toggle("active", target === "rapid");
+    if (btnBlitz) btnBlitz.classList.toggle("active", target === "blitz");
+
+    const titleEl = document.getElementById("chart2Title");
+    if (titleEl) titleEl.textContent = P2_TITLES[target];
+
+    const gd2 = document.getElementById("chart2");
+    if (!gd2 || !gd2.data) return;
 
     const allTraceIdx = Object.values(P2_TRACES).flatMap(m => Object.values(m));
     const activeTraceIdx = Object.values(P2_TRACES[target] || {});
     allTraceIdx.forEach(idx => {
-      Plotly.restyle(gd, { visible: [activeTraceIdx.includes(idx)] }, [idx]);
+      Plotly.restyle(gd2, { visible: [activeTraceIdx.includes(idx)] }, [idx]);
     });
 
     const shapeUpdates = {};
@@ -1005,55 +1560,43 @@ __PLOTLY_DIV__
     const spdBase = SPEED_BASELINES[target] || { x_max: 35, y_max: BASE_Y2_MAX };
     let yMax = spdBase.y_max || BASE_Y2_MAX;
 
-    if (selectedKey) {
-      const curve = TIME_CURVES[selectedKey];
-      if (curve && curve.y && curve.y.length) {
-        yMax = Math.max(yMax, Math.ceil(Math.max(...curve.y) * 1.12));
-      }
+    const selRec = getSelectedRecord();
+    const selCurve = selectedKey ? TIME_CURVES[selectedKey] : null;
+    if (selCurve && selCurve.y && selCurve.y.length) {
+      yMax = Math.max(yMax, Math.ceil(Math.max(...selCurve.y) * 1.12));
     }
 
-    const annList = (gd.layout && gd.layout.annotations) || [];
-    const titleIdx = annList.findIndex(a => a && a.name === "p2_title");
-    const layoutPatch = {
+    renderP2StatsBar(target, selRec, selCurve);
+
+    Plotly.relayout(gd2, {
       ...shapeUpdates,
       ...annUpdates,
-      "xaxis2.range": [0, spdBase.x_max || 35],
-      "yaxis2.range": [0, yMax],
-      "updatemenus[0].active": target === "blitz" ? 1 : 0
-    };
-    if (titleIdx !== -1) {
-      layoutPatch[`annotations[${titleIdx}].text`] = P2_TITLES[target];
-    }
-
-    Plotly.relayout(gd, layoutPatch).then(() => {
-      syncClockButtonsUI(target);
-      setTimeout(() => syncClockButtonsUI(target), 80);
+      "xaxis.range": [0, spdBase.x_max || 35],
+      "yaxis.range": [0, yMax]
     });
   }
 
   function updatePlotlyHoverText() {
-    const gd = getPlotDiv();
-    if (!gd || !gd.data) return;
+    const pairs = [
+      { id: "chart1", field: maskEnabled ? "p1_masked" : "p1_unmasked" },
+      { id: "chart3", field: maskEnabled ? "p3_masked" : "p3_unmasked" }
+    ];
 
-    gd.data.forEach((trace, idx) => {
-      if (!trace.customdata || !Array.isArray(trace.customdata) || !trace.customdata.length) return;
-      const first = trace.customdata[0];
-      if (!Array.isArray(first) || first.length < 2) return;
+    pairs.forEach(({ id, field }) => {
+      const gd = document.getElementById(id);
+      if (!gd || !gd.data) return;
 
-      const isPanel1 = (!trace.xaxis || trace.xaxis === "x") && (!trace.yaxis || trace.yaxis === "y");
-      const isPanel3 = trace.xaxis === "x3" && trace.yaxis === "y3";
-      if (!isPanel1 && !isPanel3) return;
+      gd.data.forEach((trace, idx) => {
+        if (!trace.customdata || !Array.isArray(trace.customdata) || !trace.customdata.length) return;
+        const first = trace.customdata[0];
+        if (!Array.isArray(first) || first.length < 2) return;
 
-      const field = isPanel1
-        ? (maskEnabled ? "p1_masked" : "p1_unmasked")
-        : (maskEnabled ? "p3_masked" : "p3_unmasked");
-
-      const newTexts = trace.customdata.map(cd => {
-        const key = `${String(cd[0]).toLowerCase()}|${String(cd[1]).toLowerCase()}`;
-        return HOVER_MAP[key] ? HOVER_MAP[key][field] : "";
+        const newTexts = trace.customdata.map(cd => {
+          const key = `${String(cd[0]).toLowerCase()}|${String(cd[1]).toLowerCase()}`;
+          return HOVER_MAP[key] ? HOVER_MAP[key][field] : "";
+        });
+        Plotly.restyle(gd, { text: [newTexts] }, [idx]);
       });
-
-      Plotly.restyle(gd, { text: [newTexts] }, [idx]);
     });
   }
 
@@ -1092,87 +1635,107 @@ __PLOTLY_DIV__
     document.getElementById("rankingCard").scrollIntoView({ behavior: "smooth" });
   }
 
+  function resetFilters() {
+    document.getElementById("searchInput").value = "";
+    document.getElementById("cohortFilter").value = "ALL";
+    document.getElementById("speedFilter").value = "ALL";
+    document.getElementById("tierFilter").value = "ALL";
+    renderTable();
+  }
+
   function selectPlayer(player, speed) {
     const pLower = String(player).toLowerCase();
     const sLower = String(speed).toLowerCase();
-    if (sLower === "rapid" || sLower === "blitz") {
-      setClockSpeed(sLower);
-    }
-
     const record = RAW_DATA.find(
       r => String(r.player).toLowerCase() === pLower && String(r.speed).toLowerCase() === sLower
     );
     if (!record) return;
 
     selectedKey = `${pLower}|${sLower}`;
+    if (sLower === "rapid" || sLower === "blitz") {
+      setClockSpeed(sLower);
+    }
+
     const curve = TIME_CURVES[selectedKey];
     const displayName = getDisplayName(record);
+    const safePlotlyDisplay = escapePlotlyText(displayName);
     const spdObj = SPEED_BASELINES[activeClockSpeed] || { x_max: 35, y_max: BASE_Y2_MAX };
     const baseY2 = spdObj.y_max || BASE_Y2_MAX;
 
-    const gd = getPlotDiv();
-    if (gd && gd.data) {
-      const idxScatter = gd.data.findIndex(t => t.name === "Selected Player (Scatter)");
-      const idxTime = gd.data.findIndex(t => t.name === "Selected Player (Clock)");
-      const idxBox = gd.data.findIndex(t => t.name === "Selected Player (Box)");
-      const idxAcc = gd.data.findIndex(t => t.name === "Selected Player (Game Acc)");
-
+    // Chart 1 highlight (scales proportionally with recalibrated 7-17 px markers)
+    const gd1 = document.getElementById("chart1");
+    if (gd1 && gd1.data) {
+      const idxScatter = gd1.data.findIndex(t => t.name === "Selected Player (Scatter)");
       if (idxScatter !== -1) {
-        const scatterX = Number(record.peak3_cp_loss ?? record.avg_cp_loss);
-        Plotly.restyle(gd, {
+        const scatterX = Number(record.scatter_cp_loss ?? record.peak3_cp_loss ?? record.avg_cp_loss);
+        const haloSize = Number(record.fraud_risk_score) * 0.10 + 16;
+        Plotly.restyle(gd1, {
           x: [[scatterX]],
           y: [[record.time_cv]],
-          text: [[`<b>${displayName}</b> (${sLower.toUpperCase()})<br>Risk Score: ${Number(record.fraud_risk_score).toFixed(1)}`]],
-          "marker.size": [[Number(record.fraud_risk_score) * 0.25 + 22]]
+          text: [[`<b>${safePlotlyDisplay}</b> · ${sLower.toUpperCase()}<br>Risk Score: <b>${Number(record.fraud_risk_score).toFixed(1)}</b>`]],
+          "marker.size": [[haloSize]]
         }, [idxScatter]);
       }
+    }
+    updateOutlierNotice();
 
-      const summaryPatch = buildP2SummaryPatch(gd, activeClockSpeed, record, curve);
-
+    // Chart 2 highlight + stats strip
+    renderP2StatsBar(activeClockSpeed, record, curve);
+    const gd2 = document.getElementById("chart2");
+    if (gd2 && gd2.data) {
+      const idxTime = gd2.data.findIndex(t => t.name === "Selected Player (Clock)");
       if (idxTime !== -1) {
         if (curve) {
           const maxCurveY = Math.max(...curve.y, baseY2);
-          Plotly.restyle(gd, {
+          Plotly.restyle(gd2, {
             x: [curve.x],
             y: [curve.y],
             visible: [true]
           }, [idxTime]);
-          Plotly.relayout(gd, {
-            ...summaryPatch,
-            "xaxis2.range": [0, spdObj.x_max || 35],
-            "yaxis2.range": [0, Math.ceil(maxCurveY * 1.12)]
+          Plotly.relayout(gd2, {
+            "xaxis.range": [0, spdObj.x_max || 35],
+            "yaxis.range": [0, Math.ceil(maxCurveY * 1.12)]
           });
         } else {
-          Plotly.restyle(gd, { x: [[]], y: [[]], visible: [false] }, [idxTime]);
-          Plotly.relayout(gd, {
-            ...summaryPatch,
-            "xaxis2.range": [0, spdObj.x_max || 35],
-            "yaxis2.range": [0, baseY2]
+          Plotly.restyle(gd2, { x: [[]], y: [[]], visible: [false] }, [idxTime]);
+          Plotly.relayout(gd2, {
+            "xaxis.range": [0, spdObj.x_max || 35],
+            "yaxis.range": [0, baseY2]
           });
         }
       }
+    }
 
-      if (idxBox !== -1 && record.box_x != null) {
-        Plotly.restyle(gd, {
+    // Chart 3 highlight
+    const gd3 = document.getElementById("chart3");
+    if (gd3 && gd3.data && record.box_x != null) {
+      const idxBox = gd3.data.findIndex(t => t.name === "Selected Player (Box)");
+      if (idxBox !== -1) {
+        Plotly.restyle(gd3, {
           x: [[Number(record.box_x)]],
           y: [[Number(record.fraud_risk_score)]]
         }, [idxBox]);
       }
+    }
 
+    // Chart 4 highlight
+    const gd4 = document.getElementById("chart4");
+    if (gd4 && gd4.data) {
+      const idxAcc = gd4.data.findIndex(t => t.name === "Selected Player (Game Acc)");
       if (idxAcc !== -1) {
         const cohortLabel = COHORT_LABELS[record.cohort] || record.cohort;
         const playerAcc = Number(record.top1_pct ?? 0);
-        const badgeText = `Player: <b>${displayName}</b> | <b>${playerAcc.toFixed(1)}%</b>`;
-        Plotly.restyle(gd, {
+        const badgeText = `Player: <b>${safePlotlyDisplay}</b> | <b>${playerAcc.toFixed(1)}%</b>`;
+        Plotly.restyle(gd4, {
           x: [[cohortLabel]],
           y: [[playerAcc]],
           text: [[badgeText]],
           visible: [true]
         }, [idxAcc]);
 
-        const annIdx = (gd.layout.annotations || []).findIndex(a => a.name === "player_acc_badge");
+        const annIdx = (gd4.layout.annotations || []).findIndex(a => a && a.name === "player_acc_badge");
         if (annIdx !== -1) {
-          Plotly.relayout(gd, {
+          Plotly.relayout(gd4, {
             [`annotations[${annIdx}].x`]: cohortLabel,
             [`annotations[${annIdx}].y`]: playerAcc,
             [`annotations[${annIdx}].text`]: badgeText,
@@ -1182,6 +1745,7 @@ __PLOTLY_DIV__
       }
     }
 
+    // Inspector dossier card
     const card = document.getElementById("inspectorCard");
     const hint = document.getElementById("inspectorHint");
     const content = document.getElementById("inspectorContent");
@@ -1193,51 +1757,51 @@ __PLOTLY_DIV__
     const zAcc = record.z_accuracy_cp != null ? Number(record.z_accuracy_cp).toFixed(2) : "-";
     const zTop1 = record.z_top1_match != null ? Number(record.z_top1_match).toFixed(2) : "-";
     const medText = curve
-      ? `Med ${curve.median.toFixed(2)}s | Avg ${curve.mean.toFixed(2)}s | ≤1s ${curve.instant_pct.toFixed(1)}% | 4-8s ${curve.pause_pct.toFixed(1)}%`
+      ? `Med ${curve.median.toFixed(2)}s | Avg ${curve.mean.toFixed(2)}s | <=1s ${curve.instant_pct.toFixed(1)}% | 4-8s ${curve.pause_pct.toFixed(1)}%`
       : `Avg: ${Number(record.avg_move_time ?? 0).toFixed(2)}s`;
     const tierClean = String(record.risk_tier).replace(/_/g, " ");
     const cohortAvgObj = COHORT_GAME_ACCURACY[record.cohort];
     const cohortAvgText = cohortAvgObj ? `${Number(cohortAvgObj.avg_pct).toFixed(1)}%` : "-";
 
     const identityHtml = maskEnabled
-      ? `<span class="masked-id inspector-identity">${record.masked_id}</span><span class="pill pill-muted">PII Masked</span>`
-      : `<a class="player-link inspector-identity" href="https://lichess.org/@/${encodeURIComponent(record.player)}" target="_blank" rel="noopener">${record.player}</a>`;
+      ? `<span class="masked-id inspector-identity">${escapeHtml(record.masked_id)}</span><span class="pill pill-muted">PII Masked</span>`
+      : `<a class="player-link inspector-identity" href="https://lichess.org/@/${encodeURIComponent(record.player)}" target="_blank" rel="noopener">${escapeHtml(record.player)}</a>`;
 
     content.innerHTML = `
       <div class="inspector-top">
         <div class="inspector-title">
           ${identityHtml}
-          <span class="cohort-${record.cohort}">(${COHORT_LABELS[record.cohort] || record.cohort})</span>
+          <span class="cohort-${record.cohort}">(${COHORT_LABELS[record.cohort] || escapeHtml(record.cohort)})</span>
           <span class="pill pill-interaction">${sLower.toUpperCase()}</span>
-          <span class="pill tier-${record.risk_tier}">${tierClean}</span>
+          <span class="pill tier-${record.risk_tier}">${escapeHtml(tierClean)}</span>
         </div>
-        <button class="btn-clear" onclick="clearSelection()">Clear Selection</button>
+        <button type="button" class="btn-control" onclick="clearSelection()">Clear Selection</button>
       </div>
-      <div class="kpi-grid">
-        <div class="kpi-box">
-          <div class="kpi-label">Fraud Risk Score</div>
-          <div class="kpi-val">${Number(record.fraud_risk_score).toFixed(1)} / 100</div>
-          <div class="kpi-sub">Z-Acc: ${zAcc} | Z-Top1: ${zTop1}</div>
+      <div class="inspector-kpi-grid">
+        <div class="inspector-kpi-box">
+          <div class="inspector-kpi-label">Fraud Risk Score</div>
+          <div class="inspector-kpi-val">${Number(record.fraud_risk_score).toFixed(1)} / 100</div>
+          <div class="inspector-kpi-sub">Z-Acc: ${zAcc} | Z-Top1: ${zTop1}</div>
         </div>
-        <div class="kpi-box">
-          <div class="kpi-label">Max Elo & Sample</div>
-          <div class="kpi-val">${record.max_elo}</div>
-          <div class="kpi-sub">${record.games_analyzed ?? "-"} games (${record.moves_analyzed ?? "-"} moves)</div>
+        <div class="inspector-kpi-box">
+          <div class="inspector-kpi-label">Max Elo &amp; Sample</div>
+          <div class="inspector-kpi-val">${record.max_elo}</div>
+          <div class="inspector-kpi-sub">${record.games_analyzed ?? "-"} games (${record.moves_analyzed ?? "-"} moves)</div>
         </div>
-        <div class="kpi-box">
-          <div class="kpi-label">Avg CP Loss</div>
-          <div class="kpi-val">${Number(record.avg_cp_loss).toFixed(2)}</div>
-          <div class="kpi-sub">Expected Baseline: ${Number(record.baseline_cp_loss).toFixed(2)}</div>
+        <div class="inspector-kpi-box">
+          <div class="inspector-kpi-label">Avg CP Loss</div>
+          <div class="inspector-kpi-val">${Number(record.avg_cp_loss).toFixed(2)}</div>
+          <div class="inspector-kpi-sub">Expected Baseline: ${Number(record.baseline_cp_loss).toFixed(2)}</div>
         </div>
-        <div class="kpi-box">
-          <div class="kpi-label">Top-1 Engine Match</div>
-          <div class="kpi-val">${Number(record.top1_pct).toFixed(1)}%</div>
-          <div class="kpi-sub">Cohort Game Avg: ${cohortAvgText} | Crit: ${critTop1}</div>
+        <div class="inspector-kpi-box">
+          <div class="inspector-kpi-label">Top-1 Engine Match</div>
+          <div class="inspector-kpi-val">${Number(record.top1_pct).toFixed(1)}%</div>
+          <div class="inspector-kpi-sub">Cohort Game Avg: ${cohortAvgText} | Crit: ${critTop1}</div>
         </div>
-        <div class="kpi-box">
-          <div class="kpi-label">Clock Variability (CV)</div>
-          <div class="kpi-val">${Number(record.time_cv).toFixed(3)}</div>
-          <div class="kpi-sub">${medText}</div>
+        <div class="inspector-kpi-box">
+          <div class="inspector-kpi-label">Clock Variability (CV)</div>
+          <div class="inspector-kpi-val">${Number(record.time_cv).toFixed(3)}</div>
+          <div class="inspector-kpi-sub">${medText}</div>
         </div>
       </div>
     `;
@@ -1248,29 +1812,41 @@ __PLOTLY_DIV__
   function clearSelection() {
     selectedKey = null;
     const spdObj = SPEED_BASELINES[activeClockSpeed] || { x_max: 35, y_max: BASE_Y2_MAX };
-    const gd = getPlotDiv();
-    if (gd && gd.data) {
-      const idxScatter = gd.data.findIndex(t => t.name === "Selected Player (Scatter)");
-      const idxTime = gd.data.findIndex(t => t.name === "Selected Player (Clock)");
-      const idxBox = gd.data.findIndex(t => t.name === "Selected Player (Box)");
-      const idxAcc = gd.data.findIndex(t => t.name === "Selected Player (Game Acc)");
-      const summaryPatch = buildP2SummaryPatch(gd, activeClockSpeed, null, null);
 
-      if (idxScatter !== -1) Plotly.restyle(gd, { x: [[]], y: [[]] }, [idxScatter]);
-      if (idxTime !== -1) {
-        Plotly.restyle(gd, { x: [[]], y: [[]], visible: [false] }, [idxTime]);
-        Plotly.relayout(gd, {
-          ...summaryPatch,
-          "xaxis2.range": [0, spdObj.x_max || 35],
-          "yaxis2.range": [0, spdObj.y_max || BASE_Y2_MAX]
+    const gd1 = document.getElementById("chart1");
+    if (gd1 && gd1.data) {
+      const idx = gd1.data.findIndex(t => t.name === "Selected Player (Scatter)");
+      if (idx !== -1) Plotly.restyle(gd1, { x: [[]], y: [[]] }, [idx]);
+    }
+    updateOutlierNotice();
+
+    renderP2StatsBar(activeClockSpeed, null, null);
+    const gd2 = document.getElementById("chart2");
+    if (gd2 && gd2.data) {
+      const idx = gd2.data.findIndex(t => t.name === "Selected Player (Clock)");
+      if (idx !== -1) {
+        Plotly.restyle(gd2, { x: [[]], y: [[]], visible: [false] }, [idx]);
+        Plotly.relayout(gd2, {
+          "xaxis.range": [0, spdObj.x_max || 35],
+          "yaxis.range": [0, spdObj.y_max || BASE_Y2_MAX]
         });
       }
-      if (idxBox !== -1) Plotly.restyle(gd, { x: [[]], y: [[]] }, [idxBox]);
-      if (idxAcc !== -1) {
-        Plotly.restyle(gd, { x: [[]], y: [[]], visible: [false] }, [idxAcc]);
-        const annIdx = (gd.layout.annotations || []).findIndex(a => a.name === "player_acc_badge");
+    }
+
+    const gd3 = document.getElementById("chart3");
+    if (gd3 && gd3.data) {
+      const idx = gd3.data.findIndex(t => t.name === "Selected Player (Box)");
+      if (idx !== -1) Plotly.restyle(gd3, { x: [[]], y: [[]] }, [idx]);
+    }
+
+    const gd4 = document.getElementById("chart4");
+    if (gd4 && gd4.data) {
+      const idx = gd4.data.findIndex(t => t.name === "Selected Player (Game Acc)");
+      if (idx !== -1) {
+        Plotly.restyle(gd4, { x: [[]], y: [[]], visible: [false] }, [idx]);
+        const annIdx = (gd4.layout.annotations || []).findIndex(a => a && a.name === "player_acc_badge");
         if (annIdx !== -1) {
-          Plotly.relayout(gd, { [`annotations[${annIdx}].visible`]: false });
+          Plotly.relayout(gd4, { [`annotations[${annIdx}].visible`]: false });
         }
       }
     }
@@ -1289,9 +1865,9 @@ __PLOTLY_DIV__
       sortCol = col;
       sortAsc = (col === "player" || col === "cohort" || col === "speed" || col === "avg_cp_loss" || col === "time_cv");
     }
-    document.querySelectorAll("thead th span").forEach(el => el.textContent = "");
+    document.querySelectorAll("thead th .sort-arrow").forEach(el => { el.textContent = ""; });
     const indicator = document.getElementById("sort-" + col);
-    if (indicator) indicator.textContent = sortAsc ? "ASC" : "DESC";
+    if (indicator) indicator.innerHTML = sortAsc ? "&#9650;" : "&#9660;";
     renderTable();
   }
 
@@ -1329,89 +1905,87 @@ __PLOTLY_DIV__
     tbody.innerHTML = filtered.map(r => {
       const rowKey = `${String(r.player).toLowerCase()}|${String(r.speed).toLowerCase()}`;
       const isSelected = rowKey === selectedKey ? "selected-row" : "";
-      const safePlayer = String(r.player).replace(/'/g, "\\'");
-      const safeSpeed = String(r.speed).replace(/'/g, "\\'");
+      const safePlayerArg = String(r.player).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+      const safeSpeedArg = String(r.speed).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+      const scoreVal = Number(r.fraud_risk_score ?? 0);
+      const barColor = TIER_COLORS[r.risk_tier] || "#74ACDF";
+      const barWidth = Math.max(0, Math.min(100, scoreVal));
+
       const playerCell = maskEnabled
-        ? `<span class="masked-id">${r.masked_id}</span>`
-        : `<a class="player-link" href="https://lichess.org/@/${encodeURIComponent(r.player)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${r.player}</a>`;
+        ? `<span class="masked-id">${escapeHtml(r.masked_id)}</span>`
+        : `<a class="player-link" href="https://lichess.org/@/${encodeURIComponent(r.player)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${escapeHtml(r.player)}</a>`;
 
       return `
-        <tr class="${isSelected}" onclick="selectPlayer('${safePlayer}', '${safeSpeed}')">
+        <tr class="${isSelected}" onclick="selectPlayer('${safePlayerArg}', '${safeSpeedArg}')">
           <td>${playerCell}</td>
-          <td class="cohort-${r.cohort}">${COHORT_LABELS[r.cohort] || r.cohort}</td>
-          <td>${String(r.speed).toUpperCase()}</td>
+          <td class="cohort-${r.cohort}">${COHORT_LABELS[r.cohort] || escapeHtml(r.cohort)}</td>
+          <td>${escapeHtml(String(r.speed).toUpperCase())}</td>
           <td>${r.max_elo}</td>
           <td>${r.moves_analyzed ?? "-"}</td>
           <td>${Number(r.avg_cp_loss).toFixed(2)}</td>
           <td>${Number(r.baseline_cp_loss).toFixed(2)}</td>
           <td>${Number(r.top1_pct).toFixed(1)}%</td>
           <td>${Number(r.time_cv).toFixed(3)}</td>
-          <td><b>${Number(r.fraud_risk_score).toFixed(1)}</b></td>
-          <td><span class="pill tier-${r.risk_tier}">${String(r.risk_tier).replace(/_/g, " ")}</span></td>
+          <td>
+            <div class="score-cell">
+              <strong>${scoreVal.toFixed(1)}</strong>
+              <span class="score-bar-track"><span class="score-bar-fill" style="width:${barWidth}%;background:${barColor};"></span></span>
+            </div>
+          </td>
+          <td><span class="pill tier-${r.risk_tier}">${escapeHtml(String(r.risk_tier).replace(/_/g, " "))}</span></td>
         </tr>
       `;
     }).join("");
   }
 
+  function resizeAllCharts() {
+    ["chart1", "chart2", "chart3", "chart4"].forEach(id => {
+      const el = document.getElementById(id);
+      if (el && el.data) {
+        Plotly.Plots.resize(el);
+      }
+    });
+  }
+
+  function scheduleResize() {
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      requestAnimationFrame(resizeAllCharts);
+    }, 90);
+  }
+
   window.addEventListener("load", () => {
-    renderTable();
-    applyClockButtonStyles(activeClockSpeed);
-    startClockButtonsObserver();
-
-    const shell = document.getElementById("plotShell");
-    const gd = getPlotDiv();
-
-    if (shell && typeof ResizeObserver !== "undefined") {
-      const shellObserver = new ResizeObserver(() => {
-        scheduleResponsiveResize(false);
-      });
-      shellObserver.observe(shell);
-    }
-
-    window.addEventListener("resize", () => scheduleResponsiveResize(false), { passive: true });
-    if (window.visualViewport) {
-      window.visualViewport.addEventListener("resize", () => scheduleResponsiveResize(false), { passive: true });
-    }
-
-    if (gd && gd.on) {
-      gd.on("plotly_click", function(data) {
-        if (!data || !data.points || !data.points.length) return;
-        const pt = data.points[0];
-        if (pt.customdata && Array.isArray(pt.customdata) && pt.customdata.length >= 2) {
-          selectPlayer(pt.customdata[0], pt.customdata[1]);
+    Promise.all([
+      Plotly.newPlot("chart1", FIG1_SPEC.data, FIG1_SPEC.layout, PLOT_CONFIG),
+      Plotly.newPlot("chart2", FIG2_SPEC.data, FIG2_SPEC.layout, PLOT_CONFIG),
+      Plotly.newPlot("chart3", FIG3_SPEC.data, FIG3_SPEC.layout, PLOT_CONFIG),
+      Plotly.newPlot("chart4", FIG4_SPEC.data, FIG4_SPEC.layout, PLOT_CONFIG)
+    ]).then(() => {
+      ["chart1", "chart3"].forEach(id => {
+        const gd = document.getElementById(id);
+        if (gd && gd.on) {
+          gd.on("plotly_click", function(data) {
+            if (!data || !data.points || !data.points.length) return;
+            const pt = data.points[0];
+            if (pt.customdata && Array.isArray(pt.customdata) && pt.customdata.length >= 2) {
+              selectPlayer(pt.customdata[0], pt.customdata[1]);
+            }
+          });
         }
       });
 
-      gd.on("plotly_buttonclicked", function(e) {
-        if (!e || !e.button) return;
-        const lbl = String(e.button.label || "").toLowerCase();
-        if (lbl === "rapid" || lbl === "blitz") {
-          activeClockSpeed = lbl;
-          const annList = (gd.layout && gd.layout.annotations) || [];
-          const titleIdx = annList.findIndex(a => a && a.name === "p2_title");
-          const patch = {};
-          if (titleIdx !== -1) {
-            patch[`annotations[${titleIdx}].text`] = P2_TITLES[lbl];
-          }
-          if (selectedKey && TIME_CURVES[selectedKey]) {
-            const spdBase = SPEED_BASELINES[lbl] || { y_max: BASE_Y2_MAX };
-            const maxCurveY = Math.max(...TIME_CURVES[selectedKey].y, spdBase.y_max || BASE_Y2_MAX);
-            patch["yaxis2.range"] = [0, Math.ceil(maxCurveY * 1.12)];
-          }
-          const finishSync = () => {
-            syncClockButtonsUI(lbl);
-            setTimeout(() => syncClockButtonsUI(lbl), 80);
-          };
-          if (Object.keys(patch).length > 0) {
-            Plotly.relayout(gd, patch).then(finishSync);
-          } else {
-            finishSync();
-          }
-        }
-      });
-    }
+      syncCohortVisibilityUI();
+      updateOutlierNotice();
+      renderP2StatsBar(activeClockSpeed, null, null);
+      renderTable();
 
-    scheduleResponsiveResize(true);
+      const shell = document.getElementById("appShell");
+      if (shell && typeof ResizeObserver !== "undefined") {
+        const obs = new ResizeObserver(scheduleResize);
+        obs.observe(shell);
+      }
+      window.addEventListener("resize", scheduleResize, { passive: true });
+    });
   });
 </script>
 </body>
@@ -1419,133 +1993,88 @@ __PLOTLY_DIV__
 """
 
 
-def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame):
-    """build and export an interactive multi-panel html dashboard with cross-chart drill-down."""
-    df_players = df_players.copy()
-    df_players["masked_id"] = df_players["player"].apply(mask_username)
+# ==============================================================================
+# 3. INDIVIDUAL PLOTLY FIGURE BUILDERS
+# ==============================================================================
 
-    scatter_cp_col = "peak3_cp_loss" if "peak3_cp_loss" in df_players.columns else "avg_cp_loss"
-    df_players["scatter_cp_loss"] = pd.to_numeric(df_players[scatter_cp_col], errors="coerce").fillna(df_players["avg_cp_loss"])
-
-    hover_map = {}
-    for r in df_players.itertuples():
-        key = f"{str(r.player).lower()}|{str(r.speed).lower()}"
-        cohort_label = LABELS.get(r.cohort, r.cohort)
-        tier_label = str(r.risk_tier).replace("_", " ")
-        peak3_line = f"Best-3 CP Loss: {r.scatter_cp_loss:.2f}<br>" if scatter_cp_col == "peak3_cp_loss" else ""
-        hover_map[key] = {
-            "p1_masked": (
-                f"<b>{r.masked_id}</b> ({r.speed.upper()})<br>"
-                f"Cohort: {cohort_label}<br>"
-                f"Max Elo: {r.max_elo}<br>"
-                f"{peak3_line}"
-                f"Avg CP Loss: {r.avg_cp_loss:.2f} (Baseline: {r.baseline_cp_loss:.2f})<br>"
-                f"Top-1 Match: {r.top1_pct:.1f}%<br>"
-                f"Clock CV: {r.time_cv:.3f}<br>"
-                f"<b>Risk Score: {r.fraud_risk_score:.1f} ({tier_label})</b><br>"
-                f"<i>Click dot to inspect across all charts</i>"
-            ),
-            "p1_unmasked": (
-                f"<b>{r.player}</b> ({r.speed.upper()})<br>"
-                f"Cohort: {cohort_label}<br>"
-                f"Max Elo: {r.max_elo}<br>"
-                f"{peak3_line}"
-                f"Avg CP Loss: {r.avg_cp_loss:.2f} (Baseline: {r.baseline_cp_loss:.2f})<br>"
-                f"Top-1 Match: {r.top1_pct:.1f}%<br>"
-                f"Clock CV: {r.time_cv:.3f}<br>"
-                f"<b>Risk Score: {r.fraud_risk_score:.1f} ({tier_label})</b><br>"
-                f"<i>Click dot to inspect across all charts</i>"
-            ),
-            "p3_masked": f"<b>{r.masked_id}</b> ({r.speed.upper()})<br>Elo: {r.max_elo}<br>Risk Score: <b>{r.fraud_risk_score:.1f}</b>",
-            "p3_unmasked": f"<b>{r.player}</b> ({r.speed.upper()})<br>Elo: {r.max_elo}<br>Risk Score: <b>{r.fraud_risk_score:.1f}</b>",
-        }
-
-    fig = make_subplots(
-        rows=3,
-        cols=2,
-        specs=[
-            [{"colspan": 2}, None],
-            [{"colspan": 2}, None],
-            [{"type": "xy"}, {"type": "xy"}],
-        ],
-        column_widths=[0.62, 0.38],
-        row_heights=[0.35, 0.28, 0.37],
-        vertical_spacing=0.105,
-        horizontal_spacing=0.07,
-        subplot_titles=(
-            "1. Engine Signature Detection: Move Accuracy vs. Clock Variability (Click a Dot)",
-            "2. Move-Time Distribution: Baselines vs. Selected Player (Rapid / Blitz)",
-            "3. Fraud Risk Score by Cohort & Speed",
-            "4. Total Game Accuracy Average by Cohort"
-        )
-    )
-
-    fig.update_annotations(
-        yshift=12,
-        font=dict(size=15.5, color="#F9FAFB"),
-        selector=dict(xref="paper")
-    )
-
-    for ann in fig.layout.annotations:
-        if ann.text == "2. Move-Time Distribution: Baselines vs. Selected Player (Rapid / Blitz)":
-            ann.name = "p2_title"
-            ann.text = "2. Move-Time Distribution: RAPID Baselines vs. Selected Player"
-
-    fig.add_annotation(
-        name="player_acc_badge",
-        xref="x4",
-        yref="y4",
-        x=0,
-        y=0,
-        text="",
-        visible=False,
-        showarrow=True,
-        arrowhead=2,
-        arrowsize=1.1,
-        arrowwidth=1.8,
-        arrowcolor=INTERACTION_COLOR,
-        ax=0,
-        ay=-32,
-        bgcolor="#111827",
-        bordercolor=INTERACTION_COLOR,
-        borderwidth=1.8,
-        borderpad=5,
-        font=dict(size=11.5, color="#F9FAFB")
-    )
+def _build_panel1_figure(
+    df_players: pd.DataFrame,
+    hover_map: dict,
+    scatter_cp_col: str,
+) -> tuple[go.Figure, dict, dict, dict, int]:
+    """Build Chart 1: Engine Signature Detection scatter with Dense Cluster default and Full View toggle."""
+    fig = go.Figure()
 
     cp_cutoff = 35.0
     cv_cutoff = 0.75
-    x_max = max(120.0, float(df_players["scatter_cp_loss"].max()) * 1.08)
-    max_cv_val = float(df_players["time_cv"].max()) if "time_cv" in df_players.columns and not df_players.empty else 2.5
-    y_max = max(2.55, round(max_cv_val * 1.05, 2))
+    full_x_max = max(120.0, round(float(df_players["scatter_cp_loss"].max()) * 1.08, 1)) if not df_players.empty else 120.0
+    max_cv_val = float(df_players["time_cv"].max()) if "time_cv" in df_players.columns and not df_players.empty else 2.6
+    full_y_max = max(CLUSTER_Y_MAX, round(max_cv_val * 1.06, 2))
 
+    cluster_x_max = min(CLUSTER_X_MAX, full_x_max)
+    cluster_y_max = min(CLUSTER_Y_MAX, full_y_max)
+
+    p1_views = {
+        "cluster": {
+            "x_range": [0, cluster_x_max],
+            "y_range": [0, cluster_y_max],
+            "x_dtick": 10,
+            "y_dtick": 0.5,
+            "ann_pos": {
+                "engine": [round(cp_cutoff - 1.0, 2), round(cluster_y_max * 0.025, 3)],
+                "selective": [1.2, round(cluster_y_max * 0.965, 3)],
+                "mechanical": [round(cluster_x_max - 1.2, 2), round(cluster_y_max * 0.025, 3)],
+                "organic": [round(cluster_x_max - 1.2, 2), round(cluster_y_max * 0.965, 3)],
+            },
+        },
+        "full": {
+            "x_range": [0, full_x_max],
+            "y_range": [0, full_y_max],
+            "x_dtick": 20,
+            "y_dtick": 1.0,
+            "ann_pos": {
+                "engine": [round(cp_cutoff - 1.0, 2), round(full_y_max * 0.02, 3)],
+                "selective": [1.8, round(full_y_max * 0.965, 3)],
+                "mechanical": [round(full_x_max - 2.0, 2), round(full_y_max * 0.02, 3)],
+                "organic": [round(full_x_max - 2.0, 2), round(full_y_max * 0.965, 3)],
+            },
+        },
+    }
+
+    # Subtle quadrant shading covering full viewport; primary tint reserved for Engine Signature zone
     zones = [
         dict(
+            key="engine",
             x0=0, x1=cp_cutoff, y0=0, y1=cv_cutoff,
-            fill="rgba(226, 33, 28, 0.16)",
-            label="ENGINE SIGNATURE ZONE<br>(Low CP Loss + Flat Clock)",
-            tx=cp_cutoff / 2, ty=0.14, color="#F9FAFB"
+            fill="rgba(226, 33, 28, 0.07)",
+            label="Engine Signature",
+            xanchor="right", yanchor="bottom", color="#E2211C",
         ),
         dict(
-            x0=0, x1=cp_cutoff, y0=cv_cutoff, y1=y_max,
-            fill="rgba(246, 180, 14, 0.11)",
-            label="SELECTIVE ENGINE / DEEP CALC<br>(High Accuracy + Time Spikes)",
-            tx=cp_cutoff / 2, ty=y_max * 0.91, color="#F6B40E"
+            key="selective",
+            x0=0, x1=cp_cutoff, y0=cv_cutoff, y1=full_y_max,
+            fill="rgba(246, 180, 14, 0.02)",
+            label="Selective / Deep Calc",
+            xanchor="left", yanchor="top", color="#F6B40E",
         ),
         dict(
-            x0=cp_cutoff, x1=x_max, y0=0, y1=cv_cutoff,
-            fill="rgba(116, 172, 223, 0.11)",
-            label="MECHANICAL / IMPULSIVE PACING<br>(Flat Clock + Human Error Rate)",
-            tx=(cp_cutoff + x_max) / 2, ty=0.14, color="#74ACDF"
+            key="mechanical",
+            x0=cp_cutoff, x1=full_x_max, y0=0, y1=cv_cutoff,
+            fill="rgba(116, 172, 223, 0.02)",
+            label="Mechanical Pacing",
+            xanchor="right", yanchor="bottom", color=INTERACTION_COLOR,
         ),
         dict(
-            x0=cp_cutoff, x1=x_max, y0=cv_cutoff, y1=y_max,
-            fill="rgba(106, 167, 70, 0.09)",
-            label="ORGANIC HUMAN ZONE<br>(Natural Accuracy + Adaptive Clock)",
-            tx=(cp_cutoff + x_max) / 2, ty=y_max * 0.91, color="#6AA746"
+            key="organic",
+            x0=cp_cutoff, x1=full_x_max, y0=cv_cutoff, y1=full_y_max,
+            fill="rgba(106, 167, 70, 0.02)",
+            label="Organic Human",
+            xanchor="right", yanchor="top", color="#6AA746",
         ),
     ]
 
+    p1_zone_anns = {}
+    default_ann_pos = p1_views["cluster"]["ann_pos"]
     for z in zones:
         fig.add_shape(
             type="rect",
@@ -1553,42 +2082,53 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
             fillcolor=z["fill"],
             line=dict(width=0),
             layer="below",
-            row=1, col=1
         )
+        tx, ty = default_ann_pos[z["key"]]
         fig.add_annotation(
-            x=z["tx"], y=z["ty"],
-            text=z["label"],
+            x=tx,
+            y=ty,
+            text=f"<b>{z['label']}</b>",
             showarrow=False,
-            font=dict(size=11.5, color=z["color"]),
-            row=1, col=1
+            xanchor=z["xanchor"],
+            yanchor=z["yanchor"],
+            bgcolor="rgba(35, 31, 32, 0.72)",
+            borderpad=3,
+            font=dict(size=10.5, color=z["color"]),
         )
+        p1_zone_anns[z["key"]] = len(fig.layout.annotations) - 1
 
+    # Crisp dashed threshold lines at CP = 35.0 and CV = 0.75
     fig.add_shape(
         type="line",
-        x0=cp_cutoff, x1=cp_cutoff, y0=0, y1=y_max,
-        line=dict(color="rgba(249, 250, 251, 0.25)", width=1.2, dash="dash"),
+        x0=cp_cutoff, x1=cp_cutoff, y0=0, y1=full_y_max,
+        line=dict(color="rgba(229, 231, 235, 0.32)", width=1.2, dash="dash"),
         layer="below",
-        row=1, col=1
     )
     fig.add_shape(
         type="line",
-        x0=0, x1=x_max, y0=cv_cutoff, y1=cv_cutoff,
-        line=dict(color="rgba(249, 250, 251, 0.25)", width=1.2, dash="dash"),
+        x0=0, x1=full_x_max, y0=cv_cutoff, y1=cv_cutoff,
+        line=dict(color="rgba(229, 231, 235, 0.32)", width=1.2, dash="dash"),
         layer="below",
-        row=1, col=1
     )
 
-    # panel 1 (row 1, full width): engine signature scatter
+    # Cohort visual hierarchy: Legit recedes slightly so Suspects and Cheaters stand out
+    cohort_marker_style = {
+        "control_0": dict(opacity=0.58, line_width=0.8),
+        "suspect_0": dict(opacity=0.82, line_width=0.95),
+        "cheater_1": dict(opacity=0.88, line_width=1.1),
+    }
+
+    p1_cohort_traces = {}
     for cohort in ["control_0", "suspect_0", "cheater_1"]:
         sub = df_players[df_players["cohort"] == cohort]
         if sub.empty:
             continue
 
+        style_cfg = cohort_marker_style[cohort]
         hover_text = [
             hover_map[f"{str(r.player).lower()}|{str(r.speed).lower()}"]["p1_masked"]
             for r in sub.itertuples()
         ]
-
         fig.add_trace(
             go.Scatter(
                 x=sub["scatter_cp_loss"],
@@ -1596,36 +2136,87 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
                 mode="markers",
                 name=LABELS[cohort],
                 legendgroup=cohort,
+                showlegend=False,
                 customdata=np.column_stack([sub["player"], sub["speed"], sub["masked_id"]]),
                 text=hover_text,
                 hovertemplate="%{text}<extra></extra>",
                 marker=dict(
-                    size=sub["fraud_risk_score"] * 0.25 + 10,
+                    size=sub["fraud_risk_score"] * 0.10 + 7.0,
                     color=PALETTE[cohort],
-                    opacity=0.90,
-                    line=dict(width=1.1, color="#111827")
-                )
-            ),
-            row=1, col=1
+                    opacity=style_cfg["opacity"],
+                    line=dict(width=style_cfg["line_width"], color=BG_COLOR),
+                ),
+            )
         )
+        p1_cohort_traces[cohort] = len(fig.data) - 1
+
+    # Selected player halo (always independent of cohort visibility toggles)
+    fig.add_trace(
+        go.Scatter(
+            x=[], y=[],
+            mode="markers",
+            name="Selected Player (Scatter)",
+            showlegend=False,
+            hovertemplate="%{text}<extra></extra>",
+            marker=dict(
+                size=22,
+                color="rgba(116, 172, 223, 0.22)",
+                line=dict(width=3, color=INTERACTION_COLOR),
+            ),
+        )
+    )
 
     p1_x_title = (
         "Best-3 Games Avg CP Loss (Lower = Engine-Like)"
         if scatter_cp_col == "peak3_cp_loss"
         else "Average CP Loss (Lower = Engine-Like)"
     )
-    fig.update_xaxes(
-        title_text=p1_x_title,
-        title_font=dict(size=12),
-        tickfont=dict(size=11.5),
-        automargin=True,
-        range=[0, x_max],
-        row=1, col=1,
-        gridcolor="#374151"
+
+    layout = _base_chart_layout(height=520, margin=dict(t=18, b=56, l=64, r=24))
+    layout["showlegend"] = False
+    fig.update_layout(**layout)
+
+    spike_style = dict(
+        showspikes=True,
+        spikemode="across",
+        spikesnap="cursor",
+        spikethickness=1,
+        spikecolor="rgba(116, 172, 223, 0.45)",
+        spikedash="dot",
     )
 
-    # panel 2 (row 2, full width): separate move-time distributions for rapid and blitz
-    speed_baselines = build_speed_time_baselines(df_moves)
+    fig.update_xaxes(
+        title_text=p1_x_title,
+        title_font=dict(size=12, color=TEXT_SECONDARY),
+        title_standoff=10,
+        tickfont=dict(size=11.5, color=TEXT_SECONDARY),
+        range=p1_views["cluster"]["x_range"],
+        dtick=p1_views["cluster"]["x_dtick"],
+        gridcolor=GRID_COLOR,
+        zerolinecolor=BORDER_COLOR,
+        **spike_style,
+    )
+    fig.update_yaxes(
+        title_text="Move-Time CV (Lower = Robotic Pacing)",
+        title_font=dict(size=12, color=TEXT_SECONDARY),
+        title_standoff=10,
+        tickfont=dict(size=11.5, color=TEXT_SECONDARY),
+        range=p1_views["cluster"]["y_range"],
+        dtick=p1_views["cluster"]["y_dtick"],
+        gridcolor=GRID_COLOR,
+        zerolinecolor=BORDER_COLOR,
+        **spike_style,
+    )
+
+    outlier_mask = (df_players["scatter_cp_loss"] > cluster_x_max) | (df_players["time_cv"] > cluster_y_max)
+    initial_outliers = int(outlier_mask.sum())
+
+    return fig, p1_views, p1_cohort_traces, p1_zone_anns, initial_outliers
+
+
+def _build_panel2_figure(speed_baselines: dict) -> tuple[go.Figure, dict, dict, dict, float]:
+    """Build Chart 2: Move-Time Distribution curves with Rapid/Blitz baselines and player overlay."""
+    fig = go.Figure()
     p2_trace_indices = {}
     p2_shape_indices = {}
     p2_ann_indices = {}
@@ -1634,7 +2225,7 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
         is_default = (speed == "rapid")
         spd_info = speed_baselines.get(
             speed,
-            {"cohorts": {}, "x_max": 35, "y_max": 24.0, "y_peak": 0.0, "base_summary_html": ""}
+            {"cohorts": {}, "x_max": 35, "y_max": 24.0, "y_peak": 0.0, "base_summary_html": ""},
         )
         y_max_s = spd_info["y_max"]
         y_peak_s = spd_info["y_peak"]
@@ -1661,17 +2252,13 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
                         f"<b>{LABELS[cohort]} ({speed.upper()})</b><br>"
                         "Window: %{customdata[0]:.0f}-%{customdata[1]:.0f}s<br>"
                         "Share of Moves: <b>%{y:.1f}%</b><extra></extra>"
-                    )
-                ),
-                row=2, col=1
+                    ),
+                )
             )
             p2_trace_indices[speed][cohort] = len(fig.data) - 1
 
-        ctrl_info = spd_info["cohorts"].get("control_0", {})
-        cht_info = spd_info["cohorts"].get("cheater_1", {})
-        ctrl_med = ctrl_info.get("median")
-        cht_med = cht_info.get("median")
-
+        ctrl_med = spd_info["cohorts"].get("control_0", {}).get("median")
+        cht_med = spd_info["cohorts"].get("cheater_1", {}).get("median")
         meds_equal = (
             ctrl_med is not None
             and cht_med is not None
@@ -1687,11 +2274,9 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
                 type="line",
                 x0=ctrl_med, x1=ctrl_med, y0=0, y1=y_shared_top,
                 visible=is_default,
-                line=dict(color="rgba(249, 250, 251, 0.42)", width=1.6, dash="dash"),
-                row=2, col=1
+                line=dict(color="rgba(249, 250, 251, 0.45)", width=1.6, dash="dash"),
             )
             shape_ids.append(len(fig.layout.shapes) - 1)
-
             fig.add_annotation(
                 x=ctrl_med, y=y_shared_top,
                 text=f"Shared Med: {ctrl_med:.2f}s",
@@ -1699,26 +2284,23 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
                 showarrow=False,
                 xanchor="left",
                 xshift=6,
-                bgcolor="rgba(17, 24, 39, 0.92)",
-                bordercolor="#4B5563",
+                bgcolor=SEC_SURFACE,
+                bordercolor=BORDER_COLOR,
                 borderwidth=1,
-                borderpad=3,
-                font=dict(size=11, color="#E5E7EB"),
-                row=2, col=1
+                borderpad=4,
+                font=dict(size=11, color=TEXT_PRIMARY),
             )
             ann_ids.append(len(fig.layout.annotations) - 1)
         else:
             if ctrl_med is not None and y_peak_s > 0:
-                y_ctrl_top = y_max_s * 0.82
+                y_ctrl_top = y_max_s * 0.84
                 fig.add_shape(
                     type="line",
                     x0=ctrl_med, x1=ctrl_med, y0=0, y1=y_ctrl_top,
                     visible=is_default,
                     line=dict(color=PALETTE["control_0"], width=1.6, dash="dash"),
-                    row=2, col=1
                 )
                 shape_ids.append(len(fig.layout.shapes) - 1)
-
                 fig.add_annotation(
                     x=ctrl_med, y=y_ctrl_top,
                     text=f"Legit Med: {ctrl_med:.2f}s",
@@ -1726,26 +2308,23 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
                     showarrow=False,
                     xanchor="left",
                     xshift=6,
-                    bgcolor="rgba(17, 24, 39, 0.92)",
+                    bgcolor=SEC_SURFACE,
                     bordercolor=PALETTE["control_0"],
                     borderwidth=1,
-                    borderpad=3,
-                    font=dict(size=11, color="#6AA746"),
-                    row=2, col=1
+                    borderpad=4,
+                    font=dict(size=11, color=PALETTE["control_0"]),
                 )
                 ann_ids.append(len(fig.layout.annotations) - 1)
 
             if cht_med is not None and y_peak_s > 0:
-                y_cht_top = y_max_s * 0.64
+                y_cht_top = y_max_s * 0.66
                 fig.add_shape(
                     type="line",
                     x0=cht_med, x1=cht_med, y0=0, y1=y_cht_top,
                     visible=is_default,
                     line=dict(color=PALETTE["cheater_1"], width=1.6, dash="dash"),
-                    row=2, col=1
                 )
                 shape_ids.append(len(fig.layout.shapes) - 1)
-
                 fig.add_annotation(
                     x=cht_med, y=y_cht_top,
                     text=f"Cheater Med: {cht_med:.2f}s",
@@ -1753,42 +2332,55 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
                     showarrow=False,
                     xanchor="left",
                     xshift=6,
-                    bgcolor="rgba(17, 24, 39, 0.92)",
+                    bgcolor=SEC_SURFACE,
                     bordercolor=PALETTE["cheater_1"],
                     borderwidth=1,
-                    borderpad=3,
-                    font=dict(size=11, color="#E2211C"),
-                    row=2, col=1
+                    borderpad=4,
+                    font=dict(size=11, color=PALETTE["cheater_1"]),
                 )
                 ann_ids.append(len(fig.layout.annotations) - 1)
-
-        if spd_info.get("base_summary_html"):
-            fig.add_annotation(
-                name=f"p2_stats_{speed}",
-                xref="x2 domain",
-                yref="y2 domain",
-                x=0.985,
-                y=0.93,
-                xanchor="right",
-                yanchor="top",
-                align="left",
-                text=spd_info["base_summary_html"],
-                visible=is_default,
-                showarrow=False,
-                bgcolor="rgba(17, 24, 39, 0.92)",
-                bordercolor="#374151",
-                borderwidth=1,
-                borderpad=6,
-                font=dict(size=11, color="#F9FAFB")
-            )
-            ann_ids.append(len(fig.layout.annotations) - 1)
 
         p2_shape_indices[speed] = shape_ids
         p2_ann_indices[speed] = ann_ids
 
-    y_max_p2 = speed_baselines.get("rapid", {}).get("y_max", 24.0)
+    fig.add_trace(
+        go.Scatter(
+            x=[], y=[],
+            mode="lines",
+            name="Selected Player (Clock)",
+            visible=False,
+            showlegend=False,
+            line=dict(color=INTERACTION_COLOR, width=3.2, shape="spline", smoothing=0.55),
+            hovertemplate="<b>Selected Player</b><br>Second: %{x:.1f}s<br>Share: <b>%{y:.1f}%</b><extra></extra>",
+        )
+    )
 
-    # panel 3 (row 3, left): fraud risk score by cohort & speed
+    y_max_p2 = speed_baselines.get("rapid", {}).get("y_max", 24.0)
+    fig.update_layout(**_base_chart_layout(height=360, margin=dict(t=16, b=46, l=58, r=24)))
+    fig.update_xaxes(
+        title_text="Move Time (Seconds)",
+        title_font=dict(size=12, color=TEXT_SECONDARY),
+        tickfont=dict(size=11.5, color=TEXT_SECONDARY),
+        range=[0, speed_baselines.get("rapid", {}).get("x_max", 35)],
+        gridcolor=GRID_COLOR,
+        zerolinecolor=BORDER_COLOR,
+    )
+    fig.update_yaxes(
+        title_text="Move Share (%)",
+        title_font=dict(size=12, color=TEXT_SECONDARY),
+        tickfont=dict(size=11.5, color=TEXT_SECONDARY),
+        ticksuffix="%",
+        range=[0, y_max_p2],
+        gridcolor=GRID_COLOR,
+        zerolinecolor=BORDER_COLOR,
+    )
+    return fig, p2_trace_indices, p2_shape_indices, p2_ann_indices, y_max_p2
+
+
+def _build_panel3_figure(df_players: pd.DataFrame, hover_map: dict) -> tuple[go.Figure, dict]:
+    """Build Chart 3: Fraud Risk Score by Cohort & Speed boxplots + jittered points."""
+    fig = go.Figure()
+
     active_cohorts = [c for c in ["control_0", "suspect_0", "cheater_1"] if not df_players[df_players["cohort"] == c].empty]
     offsets = np.linspace(-0.22, 0.22, len(active_cohorts)) if len(active_cohorts) > 1 else [0.0]
     cohort_offset_map = dict(zip(active_cohorts, offsets))
@@ -1801,36 +2393,20 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
         + rng.uniform(-0.04, 0.04, size=len(df_players))
     )
 
-    fig.add_vline(
-        x=1.5,
-        line_dash="solid",
-        line_width=1.5,
-        line_color="#4B5563",
-        row=3, col=1
-    )
-    fig.add_annotation(
-        x=1.0, y=105,
-        text="<b>RAPID</b>",
-        showarrow=False,
-        font=dict(size=11.5, color="#F9FAFB"),
-        bgcolor="#273449",
-        bordercolor="#374151",
-        borderwidth=1,
-        borderpad=3,
-        row=3, col=1
-    )
-    fig.add_annotation(
-        x=2.0, y=105,
-        text="<b>BLITZ</b>",
-        showarrow=False,
-        font=dict(size=11.5, color="#F9FAFB"),
-        bgcolor="#273449",
-        bordercolor="#374151",
-        borderwidth=1,
-        borderpad=3,
-        row=3, col=1
-    )
+    fig.add_vline(x=1.5, line_dash="solid", line_width=1.5, line_color=BORDER_COLOR)
+    for x_pos, spd_lbl in [(1.0, "<b>RAPID</b>"), (2.0, "<b>BLITZ</b>")]:
+        fig.add_annotation(
+            x=x_pos, y=106,
+            text=spd_lbl,
+            showarrow=False,
+            font=dict(size=11.5, color=TEXT_PRIMARY),
+            bgcolor=SEC_SURFACE,
+            bordercolor=BORDER_COLOR,
+            borderwidth=1,
+            borderpad=4,
+        )
 
+    p3_cohort_traces = {}
     for cohort in active_cohorts:
         sub = df_players[df_players["cohort"] == cohort]
         base_x = sub["speed"].str.lower().map(speed_base_map) + cohort_offset_map[cohort]
@@ -1846,10 +2422,10 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
                 boxpoints=False,
                 hoverinfo="skip",
                 fillcolor=FILL_PALETTE[cohort],
-                line=dict(color=PALETTE[cohort], width=1.6)
-            ),
-            row=3, col=1
+                line=dict(color=PALETTE[cohort], width=1.6),
+            )
         )
+        box_idx = len(fig.data) - 1
 
         fig.add_trace(
             go.Scatter(
@@ -1865,36 +2441,78 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
                     for r in sub.itertuples()
                 ],
                 hovertemplate="%{text}<extra></extra>",
-                marker=dict(color=PALETTE[cohort], size=7, opacity=0.9, line=dict(width=0.8, color="#111827"))
-            ),
-            row=3, col=1
+                marker=dict(color=PALETTE[cohort], size=7.0, opacity=0.76, line=dict(width=0.75, color=BG_COLOR)),
+            )
         )
+        scatter_idx = len(fig.data) - 1
+        p3_cohort_traces[cohort] = [box_idx, scatter_idx]
 
-    fig.add_hline(y=75, line_dash="dash", line_color="#E2211C", annotation_text="HIGH RISK (75)", row=3, col=1)
-    fig.add_hline(y=50, line_dash="dot", line_color="#F6B40E", annotation_text="SUSPICIOUS (50)", row=3, col=1)
-
-    fig.add_shape(
-        type="line",
-        x0=1.5, x1=1.5,
-        y0=0, y1=1,
-        yref="y3 domain",
-        line=dict(color="#111827", width=6),
-        row=3, col=1
+    fig.add_hline(
+        y=75,
+        line_dash="dash",
+        line_color=PALETTE["cheater_1"],
+        annotation_text="HIGH RISK (75)",
+        annotation_font=dict(size=10.5, color=PALETTE["cheater_1"]),
+        annotation_bgcolor=SEC_SURFACE,
+    )
+    fig.add_hline(
+        y=50,
+        line_dash="dot",
+        line_color=PALETTE["suspect_0"],
+        annotation_text="SUSPICIOUS (50)",
+        annotation_font=dict(size=10.5, color=PALETTE["suspect_0"]),
+        annotation_bgcolor=SEC_SURFACE,
     )
 
-    # panel 4 (row 3, right): game-level accuracy average across cohorts
+    fig.add_trace(
+        go.Scatter(
+            x=[], y=[],
+            mode="markers",
+            name="Selected Player (Box)",
+            showlegend=False,
+            hoverinfo="skip",
+            marker=dict(
+                symbol="circle-open",
+                size=16,
+                line=dict(width=3, color=INTERACTION_COLOR),
+            ),
+        )
+    )
+
+    fig.update_layout(**_base_chart_layout(height=420, margin=dict(t=16, b=46, l=56, r=20)))
+    fig.update_xaxes(
+        title_text="Cohort & Speed",
+        title_font=dict(size=12, color=TEXT_SECONDARY),
+        showticklabels=False,
+        gridcolor=GRID_COLOR,
+        zerolinecolor=BORDER_COLOR,
+    )
+    fig.update_yaxes(
+        title_text="Fraud Risk Score (0-100)",
+        title_font=dict(size=12, color=TEXT_SECONDARY),
+        tickfont=dict(size=11.5, color=TEXT_SECONDARY),
+        range=[0, 114],
+        gridcolor=GRID_COLOR,
+        zerolinecolor=BORDER_COLOR,
+    )
+    return fig, p3_cohort_traces
+
+
+def _build_panel4_figure(df_moves: pd.DataFrame, df_players: pd.DataFrame) -> tuple[go.Figure, dict]:
+    """Build Chart 4: Total Game Accuracy Average by Cohort bar chart."""
+    fig = go.Figure()
+
     cohort_acc_map = build_cohort_game_accuracy(df_moves, df_players)
     cohort_counts_map = (
         df_players.groupby("cohort")["player"].nunique().to_dict()
         if "cohort" in df_players.columns and "player" in df_players.columns
         else {}
     )
-    short_labels = {"control_0": "Legit", "suspect_0": "Suspect", "cheater_1": "Cheater"}
     bar_cohorts = [c for c in ["control_0", "suspect_0", "cheater_1"] if cohort_acc_map.get(c, {}).get("games_n", 0) > 0]
     if not bar_cohorts:
         bar_cohorts = ["control_0", "cheater_1"]
 
-    bar_x = [short_labels[c] for c in bar_cohorts]
+    bar_x = [SHORT_LABELS[c] for c in bar_cohorts]
     bar_y = [cohort_acc_map.get(c, {}).get("avg_pct", 0.0) for c in bar_cohorts]
     bar_games = [cohort_acc_map.get(c, {}).get("games_n", 0) for c in bar_cohorts]
     bar_players = [cohort_counts_map.get(c, 0) for c in bar_cohorts]
@@ -1911,16 +2529,15 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
             text=[f"<b>{v:.1f}%</b>" for v in bar_y],
             textposition="inside",
             insidetextanchor="middle",
-            textfont=dict(size=12, color="#F9FAFB"),
-            marker=dict(color=bar_colors, line=dict(width=1.2, color="#111827")),
+            textfont=dict(size=12, color=TEXT_PRIMARY),
+            marker=dict(color=bar_colors, line=dict(width=1.2, color=BG_COLOR)),
             hovertemplate=(
                 "<b>%{x}</b><br>"
                 "Game Accuracy Avg: <b>%{y:.2f}%</b><br>"
                 "Sample: <b>%{customdata[0]} Games</b> (%{customdata[1]} players)"
                 "<extra></extra>"
-            )
-        ),
-        row=3, col=2
+            ),
+        )
     )
 
     for x_val, y_val, g_val, p_val in zip(bar_x, bar_y, bar_games, bar_players):
@@ -1930,56 +2547,9 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
             y=y_val,
             text=f"{g_val} Games | {p_val} {player_word}",
             showarrow=False,
-            yshift=8,
-            font=dict(size=11.5, color="#D1D5DB"),
-            row=3, col=2
+            yshift=10,
+            font=dict(size=11, color=TEXT_SECONDARY),
         )
-
-    # dedicated highlight traces updated dynamically via JS on click
-    fig.add_trace(
-        go.Scatter(
-            x=[], y=[],
-            mode="markers",
-            name="Selected Player (Scatter)",
-            showlegend=False,
-            hovertemplate="%{text}<extra></extra>",
-            marker=dict(
-                size=24,
-                color="rgba(116, 172, 223, 0.22)",
-                line=dict(width=3, color=INTERACTION_COLOR)
-            )
-        ),
-        row=1, col=1
-    )
-
-    fig.add_trace(
-        go.Scatter(
-            x=[], y=[],
-            mode="lines",
-            name="Selected Player (Clock)",
-            visible=False,
-            showlegend=False,
-            line=dict(color=INTERACTION_COLOR, width=3.2, shape="spline", smoothing=0.55),
-            hovertemplate="<b>Selected Player</b><br>Second: %{x:.1f}s<br>Share: <b>%{y:.1f}%</b><extra></extra>"
-        ),
-        row=2, col=1
-    )
-
-    fig.add_trace(
-        go.Scatter(
-            x=[], y=[],
-            mode="markers",
-            name="Selected Player (Box)",
-            showlegend=False,
-            hoverinfo="skip",
-            marker=dict(
-                symbol="circle-open",
-                size=16,
-                line=dict(width=3, color=INTERACTION_COLOR)
-            )
-        ),
-        row=3, col=1
-    )
 
     fig.add_trace(
         go.Scatter(
@@ -1992,249 +2562,185 @@ def build_interactive_dashboard(df_players: pd.DataFrame, df_moves: pd.DataFrame
                 symbol="diamond",
                 size=18,
                 color=INTERACTION_COLOR,
-                line=dict(width=2.5, color="#111827")
+                line=dict(width=2.5, color=BG_COLOR),
             ),
-            hovertemplate="%{text}<extra></extra>"
-        ),
-        row=3, col=2
-    )
-
-    # native Rapid / Blitz toggle positioned cleanly above Chart 2
-    rapid_trace_ids = [p2_trace_indices["rapid"][c] for c in ["control_0", "cheater_1"] if c in p2_trace_indices["rapid"]]
-    blitz_trace_ids = [p2_trace_indices["blitz"][c] for c in ["control_0", "cheater_1"] if c in p2_trace_indices["blitz"]]
-    all_p2_trace_ids = rapid_trace_ids + blitz_trace_ids
-
-    rapid_vis = [True] * len(rapid_trace_ids) + [False] * len(blitz_trace_ids)
-    blitz_vis = [False] * len(rapid_trace_ids) + [True] * len(blitz_trace_ids)
-
-    rapid_layout_args = {
-        "xaxis2.range": [0, speed_baselines.get("rapid", {}).get("x_max", 35)],
-        "yaxis2.range": [0, speed_baselines.get("rapid", {}).get("y_max", 24.0)],
-    }
-    blitz_layout_args = {
-        "xaxis2.range": [0, speed_baselines.get("blitz", {}).get("x_max", 20)],
-        "yaxis2.range": [0, speed_baselines.get("blitz", {}).get("y_max", 24.0)],
-    }
-
-    p2_title_idx = next(
-        (i for i, a in enumerate(fig.layout.annotations) if getattr(a, "name", None) == "p2_title"),
-        None
-    )
-    if p2_title_idx is not None:
-        rapid_layout_args[f"annotations[{p2_title_idx}].text"] = (
-            "2. Move-Time Distribution: RAPID Baselines vs. Selected Player"
+            hovertemplate="%{text}<extra></extra>",
         )
-        blitz_layout_args[f"annotations[{p2_title_idx}].text"] = (
-            "2. Move-Time Distribution: BLITZ Baselines vs. Selected Player"
-        )
-
-    for i in p2_shape_indices.get("rapid", []):
-        rapid_layout_args[f"shapes[{i}].visible"] = True
-        blitz_layout_args[f"shapes[{i}].visible"] = False
-    for i in p2_shape_indices.get("blitz", []):
-        rapid_layout_args[f"shapes[{i}].visible"] = False
-        blitz_layout_args[f"shapes[{i}].visible"] = True
-
-    for i in p2_ann_indices.get("rapid", []):
-        rapid_layout_args[f"annotations[{i}].visible"] = True
-        blitz_layout_args[f"annotations[{i}].visible"] = False
-    for i in p2_ann_indices.get("blitz", []):
-        rapid_layout_args[f"annotations[{i}].visible"] = False
-        blitz_layout_args[f"annotations[{i}].visible"] = True
-
-    fig.update_layout(
-        template="plotly_dark",
-        autosize=True,
-        paper_bgcolor="#111827",
-        plot_bgcolor="#253244",
-        font=dict(size=12, color="#F9FAFB"),
-        title=dict(
-            text="<b>Chess Fair-Play Anomaly Detection: Interactive Diagnostics</b>",
-            font=dict(size=23, color="#F9FAFB"),
-            x=0.01,
-            y=0.992,
-            yanchor="top"
-        ),
-        height=1460,
-        legend=dict(
-            orientation="h",
-            yanchor="bottom",
-            y=1.045,
-            xanchor="right",
-            x=1.0,
-            font=dict(size=12, color="#F9FAFB"),
-            bgcolor="rgba(39, 52, 73, 0.9)",
-            bordercolor="#374151",
-            borderwidth=1
-        ),
-        updatemenus=[
-            dict(
-                type="buttons",
-                direction="right",
-                active=0,
-                x=1.0,
-                xanchor="right",
-                y=0.638,
-                yanchor="bottom",
-                bgcolor="#1F2937",
-                bordercolor="#74ACDF",
-                borderwidth=1.2,
-                font=dict(size=12, color="#F9FAFB"),
-                buttons=[
-                    dict(label="Rapid", method="update", args=[{"visible": rapid_vis}, rapid_layout_args, all_p2_trace_ids]),
-                    dict(label="Blitz", method="update", args=[{"visible": blitz_vis}, blitz_layout_args, all_p2_trace_ids]),
-                ]
-            )
-        ],
-        margin=dict(t=145, b=38, l=52, r=28)
     )
 
-    fig.update_xaxes(
-        title_text="Best-3 Games Avg CP Loss (Lower = Engine-Like)",
-        title_font=dict(size=12),
-        tickfont=dict(size=11.5),
-        automargin=True,
-        range=[0, x_max],
-        row=1, col=1,
-        gridcolor="#374151"
-    )
-    fig.update_yaxes(
-        title_text="Move-Time CV (Lower = Robotic Pacing)",
-        title_font=dict(size=12),
-        tickfont=dict(size=11.5),
-        automargin=True,
-        range=[0, y_max],
-        row=1, col=1,
-        gridcolor="#374151"
-    )
-
-    fig.update_xaxes(
-        title_text="Move Time (Seconds)",
-        title_font=dict(size=12),
-        tickfont=dict(size=11.5),
-        automargin=True,
-        range=[0, speed_baselines.get("rapid", {}).get("x_max", 35)],
-        row=2, col=1,
-        gridcolor="#374151"
-    )
-    fig.update_yaxes(
-        title_text="Move Share (%)",
-        title_font=dict(size=12),
-        tickfont=dict(size=11.5),
-        ticksuffix="%",
-        automargin=True,
-        range=[0, y_max_p2],
-        row=2, col=1,
-        gridcolor="#374151"
-    )
-
-    fig.update_xaxes(
-        title_text="Cohort & Speed",
-        title_font=dict(size=12),
-        tickfont=dict(size=11.5),
-        automargin=True,
-        showticklabels=False,
-        row=3, col=1,
-        gridcolor="#374151"
-    )
-    fig.update_yaxes(
-        title_text="Fraud Risk Score (0-100)",
-        title_font=dict(size=12),
-        tickfont=dict(size=11.5),
-        automargin=True,
-        range=[0, 114],
-        row=3, col=1,
-        gridcolor="#374151"
+    fig.add_annotation(
+        name="player_acc_badge",
+        x=0,
+        y=0,
+        text="",
+        visible=False,
+        showarrow=True,
+        arrowhead=2,
+        arrowsize=1.1,
+        arrowwidth=1.8,
+        arrowcolor=INTERACTION_COLOR,
+        ax=0,
+        ay=-32,
+        bgcolor=SEC_SURFACE,
+        bordercolor=INTERACTION_COLOR,
+        borderwidth=1.6,
+        borderpad=5,
+        font=dict(size=11.5, color=TEXT_PRIMARY),
     )
 
     max_player_acc = float(df_players["top1_pct"].max()) if "top1_pct" in df_players.columns and not df_players.empty else 0.0
     reference_max = max(bar_y + [max_player_acc, 65.0])
-
     if reference_max >= 85.0:
         y_max_p4 = min(103.0, reference_max * 1.03)
     else:
         y_max_p4 = max(80.0, reference_max * 1.20)
 
+    fig.update_layout(**_base_chart_layout(height=420, margin=dict(t=16, b=46, l=56, r=20)))
     fig.update_xaxes(
         title_text="Cohort",
-        title_font=dict(size=12),
-        tickfont=dict(size=11.5),
-        automargin=True,
-        row=3, col=2,
-        gridcolor="#374151",
-        gridwidth=2.5,
+        title_font=dict(size=12, color=TEXT_SECONDARY),
+        tickfont=dict(size=11.5, color=TEXT_PRIMARY),
+        gridcolor=GRID_COLOR,
         showline=True,
-        linewidth=2.5,
-        linecolor="#4B5563"
+        linewidth=1.5,
+        linecolor=BORDER_COLOR,
     )
     fig.update_yaxes(
         title_text="Game Accuracy Avg (%)",
-        title_font=dict(size=12),
-        tickfont=dict(size=11.5),
+        title_font=dict(size=12, color=TEXT_SECONDARY),
+        tickfont=dict(size=11.5, color=TEXT_SECONDARY),
         ticksuffix="%",
-        automargin=True,
         range=[0, y_max_p4],
         dtick=20 if y_max_p4 >= 80 else None,
-        row=3, col=2,
-        gridcolor="#374151",
-        gridwidth=2.5,
+        gridcolor=GRID_COLOR,
         showline=True,
-        linewidth=2.5,
-        linecolor="#4B5563"
+        linewidth=1.5,
+        linecolor=BORDER_COLOR,
     )
+    return fig, cohort_acc_map
+
+
+# ==============================================================================
+# 4. DASHBOARD ASSEMBLY & EXPORT
+# ==============================================================================
+
+def build_interactive_dashboard(
+    df_players: pd.DataFrame,
+    df_moves: pd.DataFrame,
+    open_browser: bool = True,
+):
+    """build and export a standalone offline interactive HTML dashboard with cross-chart drill-down."""
+    df_players = df_players.copy()
+    df_players["masked_id"] = df_players["player"].apply(mask_username)
+
+    scatter_cp_col = "peak3_cp_loss" if "peak3_cp_loss" in df_players.columns else "avg_cp_loss"
+    df_players["scatter_cp_loss"] = pd.to_numeric(df_players[scatter_cp_col], errors="coerce").fillna(df_players["avg_cp_loss"])
+
+    sep = " \u00b7 "
+    hover_map = {}
+    for r in df_players.itertuples():
+        key = f"{str(r.player).lower()}|{str(r.speed).lower()}"
+        short_cohort = _escape_plotly_text(SHORT_LABELS.get(r.cohort, r.cohort))
+        tier_label = _escape_plotly_text(str(r.risk_tier).replace("_", " "))
+        speed_txt = _escape_plotly_text(str(r.speed).upper())
+        masked_txt = _escape_plotly_text(r.masked_id)
+        player_txt = _escape_plotly_text(r.player)
+        cp_line = (
+            f"Best-3 CP {r.scatter_cp_loss:.2f}{sep}Avg CP {r.avg_cp_loss:.2f} (Base {r.baseline_cp_loss:.2f})"
+            if scatter_cp_col == "peak3_cp_loss"
+            else f"Avg CP {r.avg_cp_loss:.2f} (Base {r.baseline_cp_loss:.2f})"
+        )
+        cv_disp = f"{r.time_cv:.3f}" if pd.notna(r.time_cv) else "N/A"
+        p1_body = (
+            f"Risk <b>{r.fraud_risk_score:.1f}</b> ({tier_label}){sep}Elo {r.max_elo}<br>"
+            f"{cp_line}<br>"
+            f"Top-1 {r.top1_pct:.1f}%{sep}Clock CV {cv_disp}<br>"
+            f"<span style='color:#74ACDF'><i>Click dot to inspect across all charts</i></span>"
+        )
+        hover_map[key] = {
+            "p1_masked": f"<b>{masked_txt}</b>{sep}{speed_txt}{sep}{short_cohort}<br>{p1_body}",
+            "p1_unmasked": f"<b>{player_txt}</b>{sep}{speed_txt}{sep}{short_cohort}<br>{p1_body}",
+            "p3_masked": f"<b>{masked_txt}</b>{sep}{speed_txt}<br>Elo {r.max_elo}{sep}Risk <b>{r.fraud_risk_score:.1f}</b>",
+            "p3_unmasked": f"<b>{player_txt}</b>{sep}{speed_txt}<br>Elo {r.max_elo}{sep}Risk <b>{r.fraud_risk_score:.1f}</b>",
+        }
+
+    speed_baselines = build_speed_time_baselines(df_moves)
+    fig1, p1_views, p1_cohort_traces, p1_zone_anns, initial_outliers = _build_panel1_figure(
+        df_players, hover_map, scatter_cp_col
+    )
+    fig2, p2_trace_indices, p2_shape_indices, p2_ann_indices, y_max_p2 = _build_panel2_figure(speed_baselines)
+    fig3, p3_cohort_traces = _build_panel3_figure(df_players, hover_map)
+    fig4, cohort_acc_map = _build_panel4_figure(df_moves, df_players)
 
     kpis = build_summary_kpis(df_players, df_moves)
-    plotly_div = fig.to_html(
-        full_html=False,
-        include_plotlyjs=True,
-        config={
-            "responsive": True,
-            "displaylogo": False,
-        }
-    )
-    players_json = df_players.sort_values(by="fraud_risk_score", ascending=False).to_json(orient="records")
-    hover_map_json = json.dumps(hover_map)
-    time_curves_json = json.dumps(build_player_time_curves(df_moves))
-    cohort_acc_json = json.dumps(cohort_acc_map)
+    plotly_js = get_plotlyjs()
+
+    if initial_outliers > 0:
+        noun = "outlier" if initial_outliers == 1 else "outliers"
+        initial_outlier_text = f"{initial_outliers} {noun} outside zoom - Switch to Full View"
+    else:
+        initial_outlier_text = "All visible points within Dense Cluster view"
+
+    players_json = _safe_json_for_script(df_players.sort_values(by="fraud_risk_score", ascending=False).to_json(orient="records"))
+    hover_map_json = _safe_json_for_script(json.dumps(hover_map))
+    time_curves_json = _safe_json_for_script(json.dumps(build_player_time_curves(df_moves)))
+    cohort_acc_json = _safe_json_for_script(json.dumps(cohort_acc_map))
 
     final_html = (
         HTML_SHELL
+        .replace("__PLOTLY_JS__", plotly_js)
         .replace("__KPI_GAMES__", kpis["total_games"])
         .replace("__KPI_MOVES__", kpis["total_moves"])
         .replace("__KPI_PROFILES__", str(kpis["total_profiles"]))
         .replace("__KPI_PLAYERS__", str(kpis["unique_players"]))
+        .replace("__KPI_N_CONTROLS__", str(kpis["n_controls"]))
+        .replace("__KPI_N_SUSPECTS__", str(kpis["n_suspects"]))
+        .replace("__KPI_N_CHEATERS__", str(kpis["n_cheaters"]))
+        .replace("__INITIAL_OUTLIER_TEXT__", initial_outlier_text)
         .replace("__KPI_CHEATER_RECALL__", kpis["cheater_recall_pct"])
         .replace("__KPI_CHEATER_SUB__", kpis["cheater_sub"])
         .replace("__KPI_SUSPECT_RATE__", kpis["suspect_high_pct"])
         .replace("__KPI_SUSPECT_SUB__", kpis["suspect_sub"])
         .replace("__KPI_CONTROL_FPR__", kpis["control_fpr_pct"])
         .replace("__KPI_CONTROL_SUB__", kpis["control_sub"])
-        .replace("__PLOTLY_DIV__", plotly_div)
+        .replace("__FIG1_JSON__", _safe_json_for_script(fig1.to_json()))
+        .replace("__FIG2_JSON__", _safe_json_for_script(fig2.to_json()))
+        .replace("__FIG3_JSON__", _safe_json_for_script(fig3.to_json()))
+        .replace("__FIG4_JSON__", _safe_json_for_script(fig4.to_json()))
         .replace("__PLAYERS_JSON__", players_json)
         .replace("__HOVER_MAP_JSON__", hover_map_json)
         .replace("__TIME_CURVES_JSON__", time_curves_json)
         .replace("__COHORT_ACC_JSON__", cohort_acc_json)
         .replace("__BASE_Y2_MAX__", str(y_max_p2))
-        .replace("__SPEED_BASELINES_JSON__", json.dumps(speed_baselines))
-        .replace("__P2_TRACES_JSON__", json.dumps(p2_trace_indices))
-        .replace("__P2_SHAPES_JSON__", json.dumps(p2_shape_indices))
-        .replace("__P2_ANNS_JSON__", json.dumps(p2_ann_indices))
+        .replace("__SPEED_BASELINES_JSON__", _safe_json_for_script(json.dumps(speed_baselines)))
+        .replace("__P1_VIEWS_JSON__", _safe_json_for_script(json.dumps(p1_views)))
+        .replace("__P1_COHORT_TRACES_JSON__", _safe_json_for_script(json.dumps(p1_cohort_traces)))
+        .replace("__P1_ZONE_ANNS_JSON__", _safe_json_for_script(json.dumps(p1_zone_anns)))
+        .replace("__P2_TRACES_JSON__", _safe_json_for_script(json.dumps(p2_trace_indices)))
+        .replace("__P2_SHAPES_JSON__", _safe_json_for_script(json.dumps(p2_shape_indices)))
+        .replace("__P2_ANNS_JSON__", _safe_json_for_script(json.dumps(p2_ann_indices)))
+        .replace("__P3_COHORT_TRACES_JSON__", _safe_json_for_script(json.dumps(p3_cohort_traces)))
     )
 
     with open(OUT_HTML, "w", encoding="utf-8") as f:
         f.write(final_html)
 
     print(f"[OK] Interactive dashboard saved to {OUT_HTML}")
-    webbrowser.open(f"file://{os.path.abspath(OUT_HTML)}")
+    if open_browser:
+        webbrowser.open(Path(OUT_HTML).resolve().as_uri())
 
 
 # ==============================================================================
-# 3. MAIN
+# 5. MAIN
 # ==============================================================================
 
 def main():
+    parser = argparse.ArgumentParser(description="Build standalone offline interactive fair-play dashboard.")
+    parser.add_argument("--no-open", action="store_true", help="Skip opening the generated HTML in a web browser.")
+    args = parser.parse_args()
+
     df_players, df_moves = load_datasets()
-    build_interactive_dashboard(df_players, df_moves)
+    build_interactive_dashboard(df_players, df_moves, open_browser=not args.no_open)
 
 
 if __name__ == "__main__":
