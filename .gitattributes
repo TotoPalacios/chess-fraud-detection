@@ -1,3 +1,5 @@
 reports/fraud_dashboard.html linguist-generated=true
 reports/*.html linguist-generated=true
 data/** linguist-vendored
+
+*.bat linguist-detectable=false
