@@ -68,7 +68,7 @@ The project is split into three workflows:
 
 ### 2.1 Out-of-Sample Population Baseline (`00_build_baseline.py`)
 
-To prevent in-sample data leakage when scoring `control_0` accounts, population benchmarks are calibrated out-of-sample across Blitz and Rapid games (current persisted `schema_version = 2` baseline calibrated on **3,000 games** - 1,500 Blitz and 1,500 Rapid including `<1500` Elo supplement games - yielding **76,538 scorable moves** out of **164,415 total moves**).
+To prevent in-sample data leakage when scoring `control_0` accounts, population benchmarks are calibrated out-of-sample across Blitz and Rapid games (current persisted `schema_version = 2` baseline calibrated on **10,000 games** - 5,000 Blitz and 5,000 Rapid including `<1500` Elo supplement games - yielding **76,538 scorable moves** out of **164,415 total moves**).
 
 * **Collection & low-Elo supplement:**
   * Streams rated games from finished/started Lichess tournaments and active players down to `MIN_BASELINE_ELO = 800`, with `--supplement-low-elo` specifically populating `<1500` Elo brackets from capped rating-pool tournaments so lower-rated players are never scored against an extrapolated 1500+ benchmark.
