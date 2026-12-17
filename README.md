@@ -526,9 +526,16 @@ The generated HTML file works offline out of the box and can also be hosted thro
 - Playing strength, time control, rating differences, and game circumstances can affect engine agreement.
 - Move-time analysis depends on the availability and quality of PGN clock annotations.
 - Moves matching Stockfish's first choice are assigned zero centipawn loss directly, which can affect average loss calculations.
-- While the individual analyzer aligns its cross-sectional scoring with the main pipeline, it also blends in temporal self-baseline scores and uses a lower moderate-suspicion threshold (45 vs. 50).
+- While the individual analyzer aligns its cross-sectional scoring and unified risk thresholds (`50` / `75`) with the main pipeline, it also blends in temporal self-baseline scores when sufficient history is available.
 - Baseline benchmarks and scoring thresholds may require further calibration.
 - The dashboard's engine-signature regions are heuristic visual references, not statistically validated decision boundaries.
+- **Phase 1 ML calibration & feature caveats (`n=80`, 40 `cheater_1` / 40 `control_0`):**
+  - `ml_cheating_prob` is calibrated on a balanced 50/50 sample (40 cheaters / 40 controls), not real-world Lichess cheating prevalence.
+  - Standardized logistic weights: `z_fast_recapture` (`-0.6736`) indicates higher fast-recapture rates lower predicted cheating probability (consistent with human reflexive recaptures vs. engine-toggle hesitation); `z_peak_wp` (`-0.2698`) shows a mild remaining sign flip likely from collinearity at `n=80`.
+  - Residual sample-volume confounds exist in the labeled set (`games_analyzed` dir-agnostic AUC `0.6991`, `moves_analyzed` `0.6575`), though neither is used as a classifier feature.
+  - Sample-size limits: at `n=80`, `FPR <= 1%` allows `0` false positives across 40 controls and 1 player equals 5 percentage points of recall per speed; the `2100+` Elo tail remains sparse (8 `cheater_1` vs. 1 `control_0`).
+  - Baseline cells below 3,000 scorable moves: `under_1200` (Blitz `1,481`, Rapid `1,393`), Rapid `1200_1499` (`2,279`, with `wp_loss_mean` `6.851` vs. `6.215` in `under_1200`), and Rapid `2100_2399` (`2,287`).
+  - Phase 1 VM feature extraction used `max_games_per_file=20` for runtime budgeting, while `src/02_extract_features.py` defaults to `MAX_GAMES_PER_FILE=30`.
 
 ## Project Status
 

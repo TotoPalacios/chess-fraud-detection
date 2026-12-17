@@ -11,6 +11,7 @@ if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
 from chess_fairplay.config import DATA_RAW_DIR, load_lichess_token
+from chess_fairplay.engine import get_elo_bracket
 from chess_fairplay.lichess_client import LichessClient, tqdm_spinner
 
 RAW_DIR = str(DATA_RAW_DIR)
@@ -26,6 +27,8 @@ TARGET_COUNTS = {
     "suspect_0": 80,
     "control_0": 100,
 }
+CONTROL_SPEED_TARGETS = {"blitz": 50, "rapid": 50}
+CONTROL_BRACKET_CAP = 18  # max controls per (speed, elo_bracket) cell to avoid single-bracket dominance
 
 
 # ------------------------------------------------------------------------------
@@ -313,6 +316,10 @@ def classify_players(profiles: list[dict], existing_suspects: set[str], existing
         print(f"    [SUSPECT_0 score={pts}] {uname} (Elo: {sig['best_elo']}, {', '.join(item_reasons)})")
 
     selected_suspect_set = {u.lower() for u in buckets["suspect_0"]}
+    control_speed_counts = {"blitz": 0, "rapid": 0}
+    control_cell_counts: dict[tuple[str, str], int] = {}
+    control_speed_map: dict[str, str] = {}
+
     for p in active_profiles:
         if len(buckets["control_0"]) >= need_controls:
             break
@@ -326,30 +333,50 @@ def classify_players(profiles: list[dict], existing_suspects: set[str], existing
 
         sig = extract_profile_signals(p, now_ms)
         age = sig["age_days"]
-        elo = sig["best_elo"]
-        if (
-            sig["total_games"] >= 25
-            and age is not None and age > 180
-            and 1400 <= elo <= 2600
-            and sig["best_rd"] < 100
-            and not sig["best_prov"]
-        ):
-            buckets["control_0"].append(uname)
+        if age is None or age <= 180 or sig["total_games"] < 25:
+            continue
 
+        perfs = p.get("perfs", {})
+        # Evaluate eligibility per speed so control_0 matches cheater_1 across (speed, elo_bracket)
+        speed_options = []
+        for sp in ("rapid", "blitz"):
+            if control_speed_counts[sp] >= CONTROL_SPEED_TARGETS[sp]:
+                continue
+            sp_perf = perfs.get(sp, {})
+            sp_games = sp_perf.get("games", 0) or 0
+            sp_elo = sp_perf.get("rating", 0) or 0
+            sp_rd = sp_perf.get("rd", 999) or 999
+            sp_prov = bool(sp_perf.get("prov", False))
+            if sp_games >= 15 and 1000 <= sp_elo <= 2600 and sp_rd < 100 and not sp_prov:
+                bracket = get_elo_bracket(sp_elo)
+                if control_cell_counts.get((sp, bracket), 0) < CONTROL_BRACKET_CAP:
+                    speed_options.append((control_speed_counts[sp], control_cell_counts.get((sp, bracket), 0), sp, bracket))
+
+        if not speed_options:
+            continue
+
+        speed_options.sort()
+        _, _, chosen_sp, chosen_bracket = speed_options[0]
+        buckets["control_0"].append(uname)
+        control_speed_counts[chosen_sp] += 1
+        control_cell_counts[(chosen_sp, chosen_bracket)] = control_cell_counts.get((chosen_sp, chosen_bracket), 0) + 1
+        control_speed_map[uname] = chosen_sp
+
+    buckets["_control_speed_map"] = control_speed_map
     return buckets
 
 
 # ------------------------------------------------------------------------------
 # 3. PGN DOWNLOADER & MAIN
 # ------------------------------------------------------------------------------
-def download_user_pgns(username: str, label_prefix: str) -> bool:
+def download_user_pgns(username: str, label_prefix: str, perf_type: str = "blitz,rapid") -> bool:
     """Download recent Blitz/Rapid games with clock timestamps (%clk)."""
     filepath = os.path.join(RAW_DIR, f"{label_prefix}_{username}.pgn")
     if os.path.exists(filepath):
         return True
 
     try:
-        pgn_text = CLIENT.fetch_user_pgn(username, max_games=GAMES_PER_USER, perf_type="blitz,rapid", opening=True)
+        pgn_text = CLIENT.fetch_user_pgn(username, max_games=GAMES_PER_USER, perf_type=perf_type, opening=True)
         if pgn_text.strip():
             with open(filepath, "w", encoding="utf-8") as f:
                 f.write(pgn_text)
@@ -370,6 +397,7 @@ def main():
     usernames = get_recent_tournament_players(max_tournaments=60)
     profiles = fetch_users_batch(usernames)
     buckets = classify_players(profiles, existing_suspects, existing_controls)
+    control_speed_map = buckets.pop("_control_speed_map", {})
 
     print("\n[*] New Players Selected:")
     for k, v in buckets.items():
@@ -379,7 +407,8 @@ def main():
     for label, users in buckets.items():
         if users:
             for u in tqdm_spinner(users, desc=f"Downloading {label}"):
-                if download_user_pgns(u, label):
+                perf = control_speed_map.get(u, "blitz,rapid") if label == "control_0" else "blitz,rapid"
+                if download_user_pgns(u, label, perf_type=perf):
                     saved_counts[label] += 1
                 time.sleep(0.8)
 

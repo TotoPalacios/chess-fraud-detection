@@ -8,3 +8,6 @@ venv/
 *.zst
 .DS_Store
 stockfish/
+reports/fraud_dashboard.html
+*.egg-info/
+

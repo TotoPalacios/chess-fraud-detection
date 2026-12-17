@@ -1280,6 +1280,7 @@ HTML_SHELL = r"""<!DOCTYPE html>
             <th onclick="sortBy('top1_pct')">Top-1 % <span class="sort-arrow" id="sort-top1_pct"></span></th>
             <th onclick="sortBy('time_cv')">Time CV <span class="sort-arrow" id="sort-time_cv"></span></th>
             <th onclick="sortBy('fraud_risk_score')">Risk Score <span class="sort-arrow" id="sort-fraud_risk_score">&#9660;</span></th>
+            <th onclick="sortBy('ml_cheating_prob')" title="Balanced-cohort score calibrated on a 50/50 sample (40 cheaters / 40 controls), not real-world Lichess prevalence">ML Prob (50/50) <span class="sort-arrow" id="sort-ml_cheating_prob"></span></th>
             <th onclick="sortBy('risk_tier')">Tier <span class="sort-arrow" id="sort-risk_tier"></span></th>
           </tr>
         </thead>
@@ -1781,7 +1782,7 @@ HTML_SHELL = r"""<!DOCTYPE html>
         <div class="inspector-kpi-box">
           <div class="inspector-kpi-label">Fraud Risk Score</div>
           <div class="inspector-kpi-val">${Number(record.fraud_risk_score).toFixed(1)} / 100</div>
-          <div class="inspector-kpi-sub">Z-Acc: ${zAcc} | Z-Top1: ${zTop1}</div>
+          <div class="inspector-kpi-sub">ML Prob (50/50 cohort, not prevalence): ${record.ml_cheating_prob != null && !Number.isNaN(Number(record.ml_cheating_prob)) ? (Number(record.ml_cheating_prob) * 100).toFixed(1) + "%" : "—"} | Z-Acc: ${zAcc} | Z-Top1: ${zTop1}</div>
         </div>
         <div class="inspector-kpi-box">
           <div class="inspector-kpi-label">Max Elo &amp; Sample</div>
@@ -1932,6 +1933,7 @@ HTML_SHELL = r"""<!DOCTYPE html>
               <span class="score-bar-track"><span class="score-bar-fill" style="width:${barWidth}%;background:${barColor};"></span></span>
             </div>
           </td>
+          <td>${r.ml_cheating_prob != null && !Number.isNaN(Number(r.ml_cheating_prob)) ? (Number(r.ml_cheating_prob) * 100).toFixed(1) + "%" : "—"}</td>
           <td><span class="pill tier-${r.risk_tier}">${escapeHtml(String(r.risk_tier).replace(/_/g, " "))}</span></td>
         </tr>
       `;

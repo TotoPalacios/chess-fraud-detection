@@ -3,19 +3,22 @@ import json
 import math
 from datetime import datetime, timezone
 from pathlib import Path
+import joblib
 import duckdb
 import numpy as np
 import pandas as pd
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import HistGradientBoostingClassifier
-from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
-from sklearn.model_selection import StratifiedGroupKFold
+from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score, roc_curve
+from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
 from chess_fairplay.config import (
     BASELINE_JSON,
+    CLASSIFIER_MODEL_PATH,
     CP_LOSS_CAP,
     CUSTOM_CHECK_CSV,
     FAST_RECAPTURE_SEC,
@@ -669,6 +672,22 @@ def score_profiles_cross_sectional(
             peak3_moves=peak3["peak3_moves"],
         )
 
+        z_time_cv = (
+            round((exp_time_cv - float(pacing["winsorized_time_cv"])) / max(exp_time_cv_std, 0.12), 3)
+            if pacing["winsorized_time_cv"] is not None and not np.isnan(pacing["winsorized_time_cv"])
+            else np.nan
+        )
+        z_fast_recapture = (
+            round((exp_fast_recap - float(pacing["fast_recapture_rate"])) / max(exp_fast_recap_std, 0.10), 3)
+            if pacing["fast_recapture_rate"] is not None and not np.isnan(pacing["fast_recapture_rate"])
+            else np.nan
+        )
+        z_complexity_corr = (
+            round((exp_comp_corr - float(pacing["complexity_time_corr"])) / max(exp_comp_corr_std, 0.10), 3)
+            if pacing["complexity_time_corr"] is not None and not np.isnan(pacing["complexity_time_corr"])
+            else np.nan
+        )
+
         score_val = cs["cross_sectional_score"]
         profile_rows.append({
             "player": player,
@@ -701,6 +720,9 @@ def score_profiles_cross_sectional(
             "z_top1_match": cs["z_top1_match"],
             "z_peak_wp": cs["z_peak_wp"],
             "z_peak_top1": cs["z_peak_top1"],
+            "z_time_cv": z_time_cv,
+            "z_fast_recapture": z_fast_recapture,
+            "z_complexity_corr": z_complexity_corr,
             "robotic_pacing_score": robotic_pacing,
             "cross_sectional_score": score_val,
             "fraud_risk_score": score_val,
@@ -1039,32 +1061,21 @@ def score_player_with_temporal(
 # CALIBRATED PLAYER-GROUPED SUPERVISED CLASSIFIER
 # ==============================================================================
 
+# Speed- and Elo-normalized, low-collinearity feature set (no is_rapid or raw avg_move_time confounds)
 CLASSIFIER_FEATURES = [
     "z_accuracy_wp",
-    "z_accuracy_cp",
-    "z_top1_match",
     "z_peak_wp",
-    "z_peak_top1",
-    "avg_wp_loss",
-    "peak3_wp_loss",
-    "top1_pct",
     "critical_top1_excess",
-    "time_cv",
-    "time_iqr_ratio",
-    "fast_recapture_rate",
-    "complexity_time_corr",
-    "robotic_pacing_score",
-    "avg_move_time",
-    "is_rapid",
+    "z_time_cv",
+    "z_fast_recapture",
+    "z_complexity_corr",
 ]
 
 
 def _build_feature_matrix(df: pd.DataFrame) -> pd.DataFrame:
     feat = pd.DataFrame(index=df.index)
     for col in CLASSIFIER_FEATURES:
-        if col == "is_rapid":
-            feat[col] = (df["speed"].astype(str).str.lower() == "rapid").astype(float)
-        elif col in df.columns:
+        if col in df.columns:
             feat[col] = pd.to_numeric(df[col], errors="coerce")
         else:
             feat[col] = np.nan
@@ -1079,22 +1090,94 @@ def _make_logistic_regression(reg_c: float = 0.5, **kwargs) -> LogisticRegressio
     return LogisticRegression(C=reg_c, **kwargs)
 
 
-def _platt_calibrate_probs(train_raw: np.ndarray, y_train: np.ndarray, eval_raw: np.ndarray) -> np.ndarray:
-    """Fit a 1D logistic Platt calibrator on log-odds of raw probabilities (strictly within train fold)."""
-    eps = 1e-6
-    tr_logit = np.log(np.clip(train_raw, eps, 1.0 - eps) / (1.0 - np.clip(train_raw, eps, 1.0 - eps))).reshape(-1, 1)
-    ev_logit = np.log(np.clip(eval_raw, eps, 1.0 - eps) / (1.0 - np.clip(eval_raw, eps, 1.0 - eps))).reshape(-1, 1)
-    cal = _make_logistic_regression(reg_c=1.0, max_iter=500)
-    cal.fit(tr_logit, y_train)
-    return cal.predict_proba(ev_logit)[:, 1]
+def _recall_at_max_fpr(y_true: np.ndarray, y_score: np.ndarray, max_fpr: float) -> float:
+    """Return maximum recall (TPR) achievable at FPR <= max_fpr."""
+    fpr, tpr, _ = roc_curve(y_true, y_score)
+    valid = tpr[fpr <= max_fpr]
+    return round(float(valid.max()), 4) if len(valid) > 0 else 0.0
+
+
+def _compute_eval_metrics(y_true: np.ndarray, y_prob: np.ndarray) -> dict:
+    """Compute ROC-AUC, PR-AUC, Recall@1%FPR, Recall@5%FPR, and Brier score."""
+    probs = np.clip(np.asarray(y_prob, dtype=float), 0.0, 1.0)
+    return {
+        "n_profiles": int(len(y_true)),
+        "n_cheaters": int(np.sum(y_true == 1)),
+        "n_controls": int(np.sum(y_true == 0)),
+        "roc_auc": round(float(roc_auc_score(y_true, probs)), 4),
+        "pr_auc": round(float(average_precision_score(y_true, probs)), 4),
+        "recall_at_1pct_fpr": _recall_at_max_fpr(y_true, probs, 0.01),
+        "recall_at_5pct_fpr": _recall_at_max_fpr(y_true, probs, 0.05),
+        "brier_score": round(float(brier_score_loss(y_true, probs)), 4),
+    }
+
+
+def _compute_within_speed_metrics(speeds: np.ndarray, y_true: np.ndarray, y_prob: np.ndarray) -> dict:
+    """Compute evaluation metrics separately for Blitz and Rapid when both classes are present."""
+    out = {}
+    for sp in ("blitz", "rapid"):
+        mask = speeds == sp
+        y_sp = y_true[mask]
+        if len(y_sp) == 0 or len(np.unique(y_sp)) < 2:
+            continue
+        out[sp] = _compute_eval_metrics(y_sp, y_prob[mask])
+    return out
+
+
+def _fit_nested_calibrated(builder, X_tr: pd.DataFrame, y_tr: np.ndarray):
+    """Fit Platt sigmoid calibration strictly out-of-fold inside the training split via CalibratedClassifierCV."""
+    min_class = int(min(np.sum(y_tr == 1), np.sum(y_tr == 0)))
+    inner_splits = min(3, min_class)
+    if inner_splits >= 2:
+        inner_cv = StratifiedKFold(n_splits=inner_splits, shuffle=True, random_state=42)
+        cal = CalibratedClassifierCV(estimator=builder(), method="sigmoid", cv=inner_cv)
+        cal.fit(X_tr, y_tr)
+        return cal
+    est = builder()
+    est.fit(X_tr, y_tr)
+    return est
+
+
+def load_classifier_artifact(model_path: str | Path = CLASSIFIER_MODEL_PATH) -> dict | None:
+    """Load serialized calibrated classifier artifact if present on disk."""
+    path = Path(model_path)
+    if not path.is_file():
+        return None
+    artifact = joblib.load(path)
+    if not isinstance(artifact, dict) or "model" not in artifact or "features" not in artifact:
+        return None
+    return artifact
+
+
+def predict_ml_cheating_prob(
+    profile_df: pd.DataFrame,
+    model_path: str | Path = CLASSIFIER_MODEL_PATH,
+) -> pd.DataFrame:
+    """Attach ml_cheating_prob and ml_risk_score to a scored profile DataFrame using the saved model."""
+    out = profile_df.copy()
+    artifact = load_classifier_artifact(model_path)
+    if artifact is None or out.empty:
+        out["ml_cheating_prob"] = np.nan
+        out["ml_risk_score"] = np.nan
+        return out
+
+    features = artifact["features"]
+    X = pd.DataFrame(index=out.index)
+    for col in features:
+        X[col] = pd.to_numeric(out[col], errors="coerce") if col in out.columns else np.nan
+    probs = artifact["model"].predict_proba(X)[:, 1]
+    out["ml_cheating_prob"] = np.round(probs, 4)
+    out["ml_risk_score"] = np.round(probs * 100.0, 1)
+    return out
 
 
 def fit_and_evaluate_classifier(
     ranking_df: pd.DataFrame,
     *,
     n_splits: int = 5,
+    model_out_path: str | Path | None = None,
 ) -> tuple[pd.DataFrame, dict]:
-    """Fit player-grouped CV regularized classifiers and attach calibrated ml_cheating_prob to ranking_df."""
+    """Fit player-grouped CV nested-calibrated classifiers and attach ml_cheating_prob to ranking_df."""
     result_df = ranking_df.copy()
     result_df["ml_cheating_prob"] = np.nan
     result_df["ml_risk_score"] = np.nan
@@ -1107,6 +1190,7 @@ def fit_and_evaluate_classifier(
 
     y = (labeled["cohort"] == "cheater_1").astype(int).to_numpy()
     groups = labeled["player"].astype(str).to_numpy()
+    speeds = labeled["speed"].astype(str).str.lower().to_numpy()
     n_pos_players = int(labeled.loc[labeled["cohort"] == "cheater_1", "player"].nunique())
     n_neg_players = int(labeled.loc[labeled["cohort"] == "control_0", "player"].nunique())
 
@@ -1139,10 +1223,10 @@ def fit_and_evaluate_classifier(
     sgkf = StratifiedGroupKFold(n_splits=eff_splits)
     folds = list(sgkf.split(X_lab, y, groups))
 
-    heuristic_scores = labeled["fraud_risk_score"].to_numpy(dtype=float) / 100.0
+    heuristic_scores = np.clip(labeled["fraud_risk_score"].to_numpy(dtype=float) / 100.0, 0.0, 1.0)
     eval_report = {
         "status": "OK",
-        "cv_strategy": f"StratifiedGroupKFold(n_splits={eff_splits}, group=player)",
+        "cv_strategy": f"StratifiedGroupKFold(n_splits={eff_splits}, group=player) + nested CalibratedClassifierCV(sigmoid)",
         "n_labeled_profiles": int(len(labeled)),
         "n_cheater_profiles": int(y.sum()),
         "n_control_profiles": int((1 - y).sum()),
@@ -1150,9 +1234,8 @@ def fit_and_evaluate_classifier(
         "n_control_players": n_neg_players,
         "features": CLASSIFIER_FEATURES,
         "heuristic_baseline": {
-            "roc_auc": round(float(roc_auc_score(y, heuristic_scores)), 4),
-            "pr_auc": round(float(average_precision_score(y, heuristic_scores)), 4),
-            "brier_score": round(float(brier_score_loss(y, np.clip(heuristic_scores, 0.0, 1.0))), 4),
+            **_compute_eval_metrics(y, heuristic_scores),
+            "within_speed": _compute_within_speed_metrics(speeds, y, heuristic_scores),
         },
         "models": {},
     }
@@ -1166,26 +1249,26 @@ def fit_and_evaluate_classifier(
         oof_cal = np.zeros(len(labeled), dtype=float)
 
         for tr_idx, va_idx in folds:
-            est = builder()
-            est.fit(X_lab.iloc[tr_idx], y[tr_idx])
-            va_raw = est.predict_proba(X_lab.iloc[va_idx])[:, 1]
-            tr_raw = est.predict_proba(X_lab.iloc[tr_idx])[:, 1]
-            oof_raw[va_idx] = va_raw
-            oof_cal[va_idx] = _platt_calibrate_probs(tr_raw, y[tr_idx], va_raw)
+            raw_est = builder()
+            raw_est.fit(X_lab.iloc[tr_idx], y[tr_idx])
+            oof_raw[va_idx] = raw_est.predict_proba(X_lab.iloc[va_idx])[:, 1]
 
-        roc = float(roc_auc_score(y, oof_cal))
-        pr = float(average_precision_score(y, oof_cal))
-        brier = float(brier_score_loss(y, oof_cal))
+            cal_est = _fit_nested_calibrated(builder, X_lab.iloc[tr_idx], y[tr_idx])
+            oof_cal[va_idx] = cal_est.predict_proba(X_lab.iloc[va_idx])[:, 1]
 
+        overall = _compute_eval_metrics(y, oof_cal)
         eval_report["models"][name] = {
-            "oof_roc_auc": round(roc, 4),
-            "oof_pr_auc": round(pr, 4),
-            "oof_brier_score": round(brier, 4),
+            "oof_roc_auc": overall["roc_auc"],
+            "oof_pr_auc": overall["pr_auc"],
+            "oof_recall_at_1pct_fpr": overall["recall_at_1pct_fpr"],
+            "oof_recall_at_5pct_fpr": overall["recall_at_5pct_fpr"],
+            "oof_brier_score": overall["brier_score"],
             "oof_raw_roc_auc": round(float(roc_auc_score(y, oof_raw)), 4),
+            "within_speed": _compute_within_speed_metrics(speeds, y, oof_cal),
         }
 
-        if (roc, pr) > best_key:
-            best_key = (roc, pr)
+        if (overall["roc_auc"], overall["pr_auc"]) > best_key:
+            best_key = (overall["roc_auc"], overall["pr_auc"])
             best_name = name
             best_oof_cal = oof_cal
 
@@ -1194,18 +1277,28 @@ def fit_and_evaluate_classifier(
     # Attach leak-free out-of-fold calibrated probabilities to labeled profiles
     result_df.loc[labeled.index, "ml_cheating_prob"] = np.round(best_oof_cal, 4)
 
-    # Fit selected model on all labeled data to score unlabeled profiles (e.g., suspect_0)
-    full_est = models[best_name]()
-    full_est.fit(X_lab, y)
-    tr_full_raw = full_est.predict_proba(X_lab)[:, 1]
+    # Fit nested-calibrated selected model on all labeled data to score unlabeled profiles & persist artifact
+    full_cal = _fit_nested_calibrated(models[best_name], X_lab, y)
 
     unlabeled_mask = ~labeled_mask
     if unlabeled_mask.any():
-        unlab_raw = full_est.predict_proba(X_all.loc[unlabeled_mask])[:, 1]
-        unlab_cal = _platt_calibrate_probs(tr_full_raw, y, unlab_raw)
+        unlab_cal = full_cal.predict_proba(X_all.loc[unlabeled_mask])[:, 1]
         result_df.loc[unlabeled_mask, "ml_cheating_prob"] = np.round(unlab_cal, 4)
 
     result_df["ml_risk_score"] = np.round(result_df["ml_cheating_prob"] * 100.0, 1)
+
+    if model_out_path is not None:
+        out_p = Path(model_out_path)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        joblib.dump(
+            {
+                "model_name": best_name,
+                "features": list(CLASSIFIER_FEATURES),
+                "model": full_cal,
+                "trained_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            },
+            out_p,
+        )
 
     # Record standardized logistic regression coefficients for transparent interpretability
     lr_full = models["logistic_regression"]()

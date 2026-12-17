@@ -24,6 +24,7 @@ SCORED_PARQUET = DATA_PROCESSED_DIR / "scored_moves.parquet"
 RANKING_CSV = DATA_PROCESSED_DIR / "player_risk_ranking.csv"
 CUSTOM_CHECK_CSV = DATA_PROCESSED_DIR / "custom_player_check.csv"
 CLASSIFIER_EVAL_JSON = DATA_PROCESSED_DIR / "classifier_eval.json"
+CLASSIFIER_MODEL_PATH = DATA_PROCESSED_DIR / "classifier.joblib"
 DASHBOARD_HTML = REPORTS_DIR / "fraud_dashboard.html"
 
 

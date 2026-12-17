@@ -340,3 +340,84 @@ def test_dashboard_no_open_from_external_cwd(tmp_path, monkeypatch):
     assert out_html.is_file()
     assert out_html.stat().st_size > 100_000
     assert opened == []
+
+
+def test_tos_violation_includes_disabled_accounts(monkeypatch):
+    m01b = load_src_module("01b_fetch_cheaters.py", "m01b_tos_test")
+    sample_profiles = [
+        {"username": "active_cheater", "tosViolation": True, "disabled": False},
+        {"username": "closed_cheater", "tosViolation": True, "disabled": True},
+        {"username": "closed_clean", "tosViolation": False, "disabled": True},
+        {"username": "normal_user", "disabled": False},
+    ]
+    monkeypatch.setattr(m01b.CLIENT, "fetch_users_batch", lambda users, show_progress=False: sample_profiles)
+    found = m01b.check_profiles_batch([p["username"] for p in sample_profiles])
+    assert found == ["active_cheater", "closed_cheater"]
+
+
+def test_extraction_deduplicates_on_player_game_move_number(tmp_path, monkeypatch):
+    m02 = load_src_module("02_extract_features.py", "m02_dedup_test")
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    out_pq = tmp_path / "moves.parquet"
+    (raw_dir / "control_0_alice.pgn").write_text(_make_long_pgn("180+0", site_id="dupGame"), encoding="utf-8")
+
+    dup_rows = [
+        {
+            "game_id": "dupGame", "player": "alice", "group": "control_0", "speed": "blitz",
+            "move_number": 9, "clock_seconds": 162.0, "move_time": 4.0, "wp_loss": 1.0,
+            "cp_loss": 10, "top1_match": 0, "multipv_gap_cp": 30, "is_scorable": 1,
+            "is_critical": 0, "is_recapture": 0, "is_time_scramble": 0,
+        },
+        {
+            "game_id": "dupGame", "player": "alice", "group": "control_0", "speed": "blitz",
+            "move_number": 9, "clock_seconds": 161.5, "move_time": 4.5, "wp_loss": 0.5,
+            "cp_loss": 5, "top1_match": 1, "multipv_gap_cp": 30, "is_scorable": 1,
+            "is_critical": 0, "is_recapture": 0, "is_time_scramble": 0,
+        },
+    ]
+    monkeypatch.setattr(m02, "resolve_stockfish_path", lambda: "fake_sf")
+    monkeypatch.setattr(m02, "evaluate_pgn_files_parallel", lambda *a, **kw: dup_rows)
+
+    df = m02.run_feature_extraction(raw_dir=str(raw_dir), out_path=str(out_pq), workers=1, force=True)
+    assert len(df) == 1
+    assert df.iloc[0]["clock_seconds"] == 161.5
+
+
+def test_classifier_artifact_persistence_and_custom_inference(tmp_path):
+    rng = np.random.default_rng(7)
+    rows = []
+    for i in range(20):
+        is_cht = i < 10
+        sp = "blitz" if i % 2 == 0 else "rapid"
+        rows.append({
+            "player": f"u_{i:02d}",
+            "cohort": "cheater_1" if is_cht else "control_0",
+            "speed": sp,
+            "z_accuracy_wp": float(rng.normal(2.5, 0.5)) if is_cht else float(rng.normal(0.0, 0.5)),
+            "z_peak_wp": float(rng.normal(2.2, 0.5)) if is_cht else float(rng.normal(0.1, 0.5)),
+            "critical_top1_excess": float(rng.uniform(15, 30)) if is_cht else float(rng.uniform(0, 5)),
+            "z_time_cv": float(rng.normal(2.0, 0.4)) if is_cht else float(rng.normal(0.0, 0.5)),
+            "z_fast_recapture": float(rng.normal(1.5, 0.4)) if is_cht else float(rng.normal(0.0, 0.5)),
+            "z_complexity_corr": float(rng.normal(1.2, 0.4)) if is_cht else float(rng.normal(0.0, 0.5)),
+            "fraud_risk_score": 80.0 if is_cht else 15.0,
+        })
+    df = pd.DataFrame(rows)
+    model_path = tmp_path / "classifier.joblib"
+    scored, ev = scoring.fit_and_evaluate_classifier(df, n_splits=5, model_out_path=model_path)
+
+    assert model_path.is_file()
+    assert ev["status"] == "OK"
+    assert "blitz" in ev["models"][ev["selected_model"]]["within_speed"]
+    assert "rapid" in ev["models"][ev["selected_model"]]["within_speed"]
+    assert "oof_recall_at_1pct_fpr" in ev["models"][ev["selected_model"]]
+    assert "oof_recall_at_5pct_fpr" in ev["models"][ev["selected_model"]]
+
+    artifact = scoring.load_classifier_artifact(model_path)
+    assert artifact is not None
+    assert artifact["features"] == scoring.CLASSIFIER_FEATURES
+
+    pred_df = scoring.predict_ml_cheating_prob(df.iloc[[0, 15]], model_path=model_path)
+    assert pred_df["ml_cheating_prob"].notna().all()
+    assert pred_df.iloc[0]["ml_cheating_prob"] > pred_df.iloc[1]["ml_cheating_prob"]
+

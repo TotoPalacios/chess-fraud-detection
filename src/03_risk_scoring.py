@@ -12,6 +12,7 @@ if _SRC_DIR not in sys.path:
 from chess_fairplay.config import (
     BASELINE_JSON as _BASELINE_JSON,
     CLASSIFIER_EVAL_JSON as _CLASSIFIER_EVAL_JSON,
+    CLASSIFIER_MODEL_PATH as _CLASSIFIER_MODEL_PATH,
     MIN_EVALUATED_MOVES,
     MOVES_PARQUET as _MOVES_PARQUET,
     RANKING_CSV as _RANKING_CSV,
@@ -29,6 +30,7 @@ BASELINE_JSON = str(_BASELINE_JSON)
 OUT_RANKING_CSV = str(_RANKING_CSV)
 OUT_SCORED_PARQUET = str(_SCORED_PARQUET)
 OUT_EVAL_JSON = str(_CLASSIFIER_EVAL_JSON)
+OUT_MODEL_PATH = str(_CLASSIFIER_MODEL_PATH)
 
 
 def compute_risk_scores():
@@ -55,7 +57,11 @@ def compute_risk_scores():
         print(f"[!] No player profiles reached the minimum of {MIN_EVALUATED_MOVES} scorable moves.")
         return
 
-    ranking_df, eval_report = fit_and_evaluate_classifier(ranking_df, n_splits=5)
+    ranking_df, eval_report = fit_and_evaluate_classifier(
+        ranking_df,
+        n_splits=5,
+        model_out_path=OUT_MODEL_PATH,
+    )
     ranking_df.to_csv(OUT_RANKING_CSV, index=False)
 
     with open(OUT_EVAL_JSON, "w", encoding="utf-8") as f:
@@ -64,7 +70,7 @@ def compute_risk_scores():
     print(f"[OK] Risk scoring complete. Saved {len(ranking_df)} player profiles to {OUT_RANKING_CSV}\n")
     cols_to_show = [
         "player", "cohort", "speed", "max_elo", "avg_wp_loss", "avg_cp_loss",
-        "top1_pct", "time_cv", "fraud_risk_score", "ml_risk_score", "risk_tier",
+        "top1_pct", "time_cv", "fraud_risk_score", "ml_cheating_prob", "risk_tier",
     ]
     print(ranking_df[cols_to_show].head(20).to_string(index=False))
 
@@ -95,14 +101,26 @@ def compute_risk_scores():
     if eval_report.get("status") == "OK":
         hb = eval_report["heuristic_baseline"]
         print(f"\n[*] Player-Grouped Cross-Validation ({eval_report['cv_strategy']}):")
-        print(f"    Heuristic Score          -> ROC-AUC: {hb['roc_auc']:.4f} | PR-AUC: {hb['pr_auc']:.4f} | Brier: {hb['brier_score']:.4f}")
+        print(
+            f"    Heuristic Score          -> ROC-AUC: {hb['roc_auc']:.4f} | PR-AUC: {hb['pr_auc']:.4f} | "
+            f"R@1%FPR: {hb['recall_at_1pct_fpr']:.4f} | R@5%FPR: {hb['recall_at_5pct_fpr']:.4f} | Brier: {hb['brier_score']:.4f}"
+        )
         for m_name, m_stats in eval_report["models"].items():
             sel = " [SELECTED]" if m_name == eval_report["selected_model"] else ""
             print(
                 f"    {m_name:<24s} -> OOF ROC-AUC: {m_stats['oof_roc_auc']:.4f} | "
-                f"OOF PR-AUC: {m_stats['oof_pr_auc']:.4f} | Brier: {m_stats['oof_brier_score']:.4f}{sel}"
+                f"OOF PR-AUC: {m_stats['oof_pr_auc']:.4f} | R@1%FPR: {m_stats['oof_recall_at_1pct_fpr']:.4f} | "
+                f"R@5%FPR: {m_stats['oof_recall_at_5pct_fpr']:.4f} | Brier: {m_stats['oof_brier_score']:.4f}{sel}"
             )
+            for sp, sp_stats in m_stats.get("within_speed", {}).items():
+                print(
+                    f"      within {sp:<5s} (n={sp_stats['n_profiles']:3d}) -> "
+                    f"ROC-AUC: {sp_stats['roc_auc']:.4f} | PR-AUC: {sp_stats['pr_auc']:.4f} | "
+                    f"R@1%FPR: {sp_stats['recall_at_1pct_fpr']:.4f} | R@5%FPR: {sp_stats['recall_at_5pct_fpr']:.4f} | "
+                    f"Brier: {sp_stats['brier_score']:.4f}"
+                )
         print(f"    Saved classifier evaluation -> {OUT_EVAL_JSON}")
+        print(f"    Saved calibrated model      -> {OUT_MODEL_PATH}")
 
 
 if __name__ == "__main__":

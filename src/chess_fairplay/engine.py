@@ -422,7 +422,7 @@ def evaluate_baseline_game(
     speed: str,
     engine,
     *,
-    excluded_titles: set[str] | frozenset[str] = frozenset({"BOT", "GM", "IM", "WGM"}),
+    excluded_titles: set[str] | frozenset[str] = frozenset({"BOT"}),
     min_elo: int = 800,
     node_limit: int = NODE_LIMIT,
     multipv: int = MULTIPV,

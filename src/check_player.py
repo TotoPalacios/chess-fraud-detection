@@ -10,6 +10,7 @@ if _SRC_DIR not in sys.path:
 
 from chess_fairplay.config import (
     BASELINE_JSON as _BASELINE_JSON,
+    CLASSIFIER_MODEL_PATH as _CLASSIFIER_MODEL_PATH,
     CP_LOSS_CAP,
     CUSTOM_CHECK_CSV as _CUSTOM_CHECK_CSV,
     DEFAULT_WORKERS,
@@ -45,12 +46,14 @@ from chess_fairplay.scoring import (
     compute_order_bias,
     evaluate_self_baseline as _evaluate_self_baseline,
     load_baseline_df,
+    predict_ml_cheating_prob,
     save_custom_player_result,
     score_player_with_temporal,
 )
 
 BASELINE_JSON = str(_BASELINE_JSON)
 OUT_CUSTOM_CSV = str(_CUSTOM_CHECK_CSV)
+MODEL_PATH = str(_CLASSIFIER_MODEL_PATH)
 LICHESS_TOKEN = load_lichess_token()
 
 
@@ -127,15 +130,19 @@ def score_custom_moves(
     baseline_df: pd.DataFrame,
     recent_window: int = DEFAULT_RECENT_WINDOW,
     min_history_games: int = MIN_HISTORY_GAMES,
+    model_path: str | Path | None = None,
 ) -> pd.DataFrame:
-    """Score a player's extracted moves via unified cross-sectional + self-baseline scoring."""
-    return score_player_with_temporal(
+    """Score a player's extracted moves via unified cross-sectional + self-baseline + ML scoring."""
+    scored = score_player_with_temporal(
         moves_df,
         baseline_df,
         recent_window=recent_window,
         min_history_games=min_history_games,
         min_evaluated_moves=MIN_EVALUATED_MOVES,
     )
+    if scored.empty:
+        return scored
+    return predict_ml_cheating_prob(scored, model_path=MODEL_PATH if model_path is None else model_path)
 
 
 def main():
@@ -187,10 +194,12 @@ def main():
         "player", "speed", "max_elo", "temporal_status", "historical_games", "recent_games",
         "avg_wp_loss", "avg_cp_loss", "top1_pct", "time_cv", "fast_recapture_rate",
         "complexity_time_corr", "temporal_anomaly_score", "behavior_change_flag",
-        "cross_sectional_score", "fraud_risk_score", "risk_tier",
+        "cross_sectional_score", "fraud_risk_score", "ml_cheating_prob", "risk_tier",
     ]
     avail_cols = [c for c in display_cols if c in result_df.columns]
     print(result_df[avail_cols].to_string(index=False))
+    if "ml_cheating_prob" in avail_cols:
+        print("\n[Note] ml_cheating_prob is a balanced-cohort score calibrated on a 50/50 sample (40 cheaters / 40 controls), not real-world Lichess prevalence.")
     print(f"\n[*] Saved result log to {OUT_CUSTOM_CSV}")
 
 

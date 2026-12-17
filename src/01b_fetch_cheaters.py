@@ -13,6 +13,7 @@ if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
 from chess_fairplay.config import DATA_RAW_DIR, load_lichess_token
+from chess_fairplay.engine import get_elo_bracket
 from chess_fairplay.lichess_client import API_BASE, LichessClient, tqdm_spinner
 
 RAW_DIR = str(DATA_RAW_DIR)
@@ -22,8 +23,10 @@ LICHESS_TOKEN = load_lichess_token()
 CLIENT = LichessClient(token=LICHESS_TOKEN, min_interval=0.4)
 
 TARGET_CHEATERS = 50
+CHEATER_SPEED_TARGETS = {"blitz": 25, "rapid": 25}
+CHEATER_BRACKET_CAP = 12  # max cheaters per (speed, elo_bracket) cell
 GAMES_PER_USER = 30
-MAX_SEED_USERS = 40   # max accounts to crawl opponents from
+MAX_SEED_USERS = 80   # max accounts to crawl opponents from
 
 
 # ------------------------------------------------------------------------------
@@ -99,27 +102,59 @@ def fetch_recent_opponents(username: str, max_games: int = 100) -> list[str]:
     return list(opponents)
 
 
-def check_profiles_batch(usernames: list[str]) -> list[str]:
-    """Return usernames from the batch that have tosViolation: true and are not disabled."""
-    profiles = CLIENT.fetch_users_batch(usernames, show_progress=False)
+def filter_tos_profiles(profiles: list[dict]) -> list[dict]:
+    """Keep all profiles with tosViolation=True (including disabled accounts)."""
     return [
-        p.get("username")
-        for p in profiles
-        if p.get("tosViolation") is True and not p.get("disabled") and p.get("username")
+        p for p in profiles
+        if p.get("tosViolation") is True and p.get("username")
     ]
+
+
+def check_profiles_batch(usernames: list[str]) -> list[str]:
+    """Return usernames from the batch that have tosViolation: true (including disabled accounts)."""
+    profiles = CLIENT.fetch_users_batch(usernames, show_progress=False)
+    return [p["username"] for p in filter_tos_profiles(profiles)]
+
+
+def _assign_cheater_speed(
+    profile: dict,
+    speed_counts: dict[str, int],
+    cell_counts: dict[tuple[str, str], int],
+) -> tuple[str, str] | None:
+    """Assign a tosViolation profile to an under-filled (speed, elo_bracket) cell."""
+    perfs = profile.get("perfs", {})
+    options = []
+    for sp in ("blitz", "rapid"):
+        if speed_counts[sp] >= CHEATER_SPEED_TARGETS[sp]:
+            continue
+        sp_perf = perfs.get(sp, {})
+        sp_games = sp_perf.get("games", 0) or 0
+        sp_elo = sp_perf.get("rating", 0) or 0
+        if sp_games >= 10 and sp_elo > 0:
+            bracket = get_elo_bracket(sp_elo)
+            if cell_counts.get((sp, bracket), 0) < CHEATER_BRACKET_CAP:
+                options.append((speed_counts[sp], cell_counts.get((sp, bracket), 0), sp, bracket))
+    if not options:
+        return None
+    options.sort()
+    _, _, chosen_sp, chosen_bracket = options[0]
+    return chosen_sp, chosen_bracket
 
 
 # ------------------------------------------------------------------------------
 # 3. SNOWBALL CRAWLER
 # ------------------------------------------------------------------------------
-def snowball_cheaters(seed_users: list[str]) -> list[str]:
-    """Crawl opponents in waves and batch-check profiles until TARGET_CHEATERS is reached."""
+def snowball_cheaters(seed_users: list[str]) -> tuple[list[str], dict[str, str]]:
+    """Crawl opponents in waves and batch-check profiles until matched speed/Elo quotas are filled."""
     queue = deque(seed_users)
     crawled = set()
     checked_profiles = set()
     pending_batch = []
     cheaters = []
     cheaters_lower = set()
+    cheater_speed_map: dict[str, str] = {}
+    speed_counts = {"blitz": 0, "rapid": 0}
+    cell_counts: dict[tuple[str, str], int] = {}
 
     for existing in glob.glob(os.path.join(RAW_DIR, "cheater_1_*.pgn")):
         uname = os.path.basename(existing)[len("cheater_1_"):-4]
@@ -129,9 +164,29 @@ def snowball_cheaters(seed_users: list[str]) -> list[str]:
 
     if len(cheaters) >= TARGET_CHEATERS:
         print(f"[*] Already have {len(cheaters)}/{TARGET_CHEATERS} cheater_1 on disk. Skipping snowball search.")
-        return cheaters
+        return cheaters, cheater_speed_map
 
     print(f"[*] Starting snowball search from {len(seed_users)} seed players (already have {len(cheaters)} cheater_1)...")
+
+    def _consume_batch(batch: list[str]):
+        profiles = filter_tos_profiles(CLIENT.fetch_users_batch(batch, show_progress=False))
+        for p in profiles:
+            if len(cheaters) >= TARGET_CHEATERS:
+                break
+            uname = p["username"]
+            if uname.lower() in cheaters_lower:
+                continue
+            assigned = _assign_cheater_speed(p, speed_counts, cell_counts)
+            if assigned is None:
+                continue
+            sp, bracket = assigned
+            cheaters_lower.add(uname.lower())
+            cheaters.append(uname)
+            cheater_speed_map[uname] = sp
+            speed_counts[sp] += 1
+            cell_counts[(sp, bracket)] = cell_counts.get((sp, bracket), 0) + 1
+            queue.appendleft(uname)
+            tqdm.write(f"    [CHEATER_1] {uname} ({sp}/{bracket}, {len(cheaters)}/{TARGET_CHEATERS})")
 
     for _ in tqdm_spinner(range(MAX_SEED_USERS), desc="Snowball crawling"):
         if len(cheaters) >= TARGET_CHEATERS or not queue:
@@ -150,47 +205,34 @@ def snowball_cheaters(seed_users: list[str]) -> list[str]:
         while len(pending_batch) >= 300 and len(cheaters) < TARGET_CHEATERS:
             batch = pending_batch[:300]
             pending_batch = pending_batch[300:]
-            for uname in check_profiles_batch(batch):
-                if uname.lower() not in cheaters_lower:
-                    cheaters_lower.add(uname.lower())
-                    cheaters.append(uname)
-                    queue.appendleft(uname)
-                    tqdm.write(f"    [CHEATER_1] {uname} ({len(cheaters)}/{TARGET_CHEATERS})")
-                    if len(cheaters) >= TARGET_CHEATERS:
-                        break
+            _consume_batch(batch)
 
     if pending_batch and len(cheaters) < TARGET_CHEATERS:
         for i in range(0, len(pending_batch), 300):
             if len(cheaters) >= TARGET_CHEATERS:
                 break
-            for uname in check_profiles_batch(pending_batch[i:i + 300]):
-                if uname.lower() not in cheaters_lower:
-                    cheaters_lower.add(uname.lower())
-                    cheaters.append(uname)
-                    tqdm.write(f"    [CHEATER_1] {uname} ({len(cheaters)}/{TARGET_CHEATERS})")
-                    if len(cheaters) >= TARGET_CHEATERS:
-                        break
+            _consume_batch(pending_batch[i:i + 300])
 
-    return cheaters
+    return cheaters, cheater_speed_map
 
 
 # ------------------------------------------------------------------------------
 # 4. PGN DOWNLOADER & MAIN
 # ------------------------------------------------------------------------------
-def download_user_pgns(username: str) -> bool:
+def download_user_pgns(username: str, perf_type: str = "blitz,rapid") -> bool:
     """Download recent Blitz/Rapid games with clock timestamps (%clk)."""
     filepath = os.path.join(RAW_DIR, f"cheater_1_{username}.pgn")
     if os.path.exists(filepath):
         return True
 
     try:
-        pgn_text = CLIENT.fetch_user_pgn(username, max_games=GAMES_PER_USER, perf_type="blitz,rapid", opening=True)
+        pgn_text = CLIENT.fetch_user_pgn(username, max_games=GAMES_PER_USER, perf_type=perf_type, opening=True)
         if pgn_text.strip():
             with open(filepath, "w", encoding="utf-8") as f:
                 f.write(pgn_text)
             return True
-    except Exception:
-        pass
+    except Exception as exc:
+        tqdm.write(f"    [!] Download error for {username}: {exc}")
     return False
 
 
@@ -202,13 +244,13 @@ def main():
         print("[!] No seed players found in data/raw/. Run 01a_fetch_suspects.py first.")
         return
 
-    cheaters = snowball_cheaters(seeds)
+    cheaters, cheater_speed_map = snowball_cheaters(seeds)
     print(f"\n[*] Total confirmed banned accounts collected: {len(cheaters)}")
 
     if cheaters:
         print("[*] Downloading PGNs for cheater_1 group...")
         for u in tqdm_spinner(cheaters, desc="Downloading cheater_1"):
-            download_user_pgns(u)
+            download_user_pgns(u, perf_type=cheater_speed_map.get(u, "blitz,rapid"))
             time.sleep(0.8)
 
     print("\n[OK] Done. Ready to run src/02_extract_features.py")

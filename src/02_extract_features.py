@@ -29,7 +29,7 @@ from chess_fairplay.engine import (
 
 RAW_DIR = str(DATA_RAW_DIR)
 OUT_PATH = str(MOVES_PARQUET)
-MAX_GAMES_PER_FILE = 15
+MAX_GAMES_PER_FILE = 30
 
 # Required columns for the v2 upgraded feature schema (Win Prob + MultiPV + pacing flags)
 REQUIRED_SCHEMA_COLS = {
@@ -132,7 +132,7 @@ def run_feature_extraction(
         print("[!] No evaluated moves produced.")
         return df
 
-    df = df.drop_duplicates(subset=["player", "game_id", "move_number", "clock_seconds"], keep="last").reset_index(drop=True)
+    df = df.drop_duplicates(subset=["player", "game_id", "move_number"], keep="last").reset_index(drop=True)
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     df.to_parquet(out_path, index=False)
 
