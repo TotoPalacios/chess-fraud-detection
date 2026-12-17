@@ -297,14 +297,14 @@ When fewer than 10 critical moves exist, `critical_top1_pct` is `NULL` and falls
 
 ### 4.3 Composite Heuristic Score & Unified Tiers
 
-Pacing anomalies amplify risk strongly only when Win Probability accuracy is already elevated above baseline:
+Pacing anomalies amplify risk strongly only when overall or peak Win Probability accuracy is already elevated above baseline:
 
 <div align="center">
 
 ```math
 w_p = \begin{cases}
-2.0 & \text{if } Z_{\text{wp}} > 0.5 \text{ or } Z_{\text{peak,wp}} > 1.0 \\
-0.4 & \text{otherwise}
+2.0, & \text{if } Z_{\text{wp}} > 0.5 \text{ or } Z_{\text{peak,wp}} > 1.0 \\
+0.4, & \text{otherwise}
 \end{cases}
 ```
 
@@ -319,17 +319,27 @@ w_p = \begin{cases}
 <div align="center">
 
 ```math
-\text{RiskScore} = \text{clip}\!\Big(4.5 Z_{\text{wp}}^+ + 4.5 Z_{\text{top1}}^+ + 2.5 Z_{\text{peak,wp}}^+ \\
-+ 2.5 Z_{\text{peak,top1}}^+ + 0.9 E_{\text{crit}} + w_p P_{\text{rob}},\ 0,\ 100\Big)
+S = 4.5 Z_{\text{wp}}^+ + 4.5 Z_{\text{top1}}^+ + 2.5 Z_{\text{peak,wp}}^+ + 2.5 Z_{\text{peak,top1}}^+ + 0.9 E_{\text{crit}} + w_p P_{\text{rob}}
+```
+
+<br>
+
+```math
+\text{RiskScore} = \begin{cases}
+0, & \text{if } S < 0 \\
+S, & \text{if } 0 \le S \le 100 \\
+100, & \text{if } S > 100
+\end{cases}
 ```
 
 <br>
 
 | Variable | Meaning |
 | :--- | :--- |
-| $`\text{RiskScore}`$ | Composite heuristic fraud risk score (0–100) |
+| $`\text{RiskScore}`$ | Composite heuristic fraud risk score (0-100) |
+| $`S`$ | Unclipped composite score |
 | $`Z^+`$ | Positive part of Z-score, $`\max(0, Z)`$ |
-| $`P_{\text{rob}}`$ | Robotic pacing anomaly score (0–10) |
+| $`P_{\text{rob}}`$ | Robotic pacing anomaly score (0-10) |
 
 </div>
 
