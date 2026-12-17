@@ -10,4 +10,4 @@ venv/
 stockfish/
 reports/fraud_dashboard.html
 *.egg-info/
-
+*.sqlite*

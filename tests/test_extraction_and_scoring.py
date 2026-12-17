@@ -268,13 +268,15 @@ def test_risk_scoring_parity_min_critical_guard_and_classifier(tmp_path, monkeyp
     ranking_path = tmp_path / "ranking.csv"
     scored_path = tmp_path / "scored.parquet"
     eval_path = tmp_path / "eval.json"
+    model_path = tmp_path / "classifier.joblib"
     moves_df.to_parquet(moves_path, index=False)
 
     monkeypatch.chdir(tmp_path)
-    m03.MOVES_PARQUET = str(moves_path)
-    m03.OUT_RANKING_CSV = str(ranking_path)
-    m03.OUT_SCORED_PARQUET = str(scored_path)
-    m03.OUT_EVAL_JSON = str(eval_path)
+    monkeypatch.setattr(m03, "MOVES_PARQUET", str(moves_path))
+    monkeypatch.setattr(m03, "OUT_RANKING_CSV", str(ranking_path))
+    monkeypatch.setattr(m03, "OUT_SCORED_PARQUET", str(scored_path))
+    monkeypatch.setattr(m03, "OUT_EVAL_JSON", str(eval_path))
+    monkeypatch.setattr(m03, "OUT_MODEL_PATH", str(model_path))
     m03.compute_risk_scores()
 
     rank_df = pd.read_csv(ranking_path)
@@ -420,4 +422,138 @@ def test_classifier_artifact_persistence_and_custom_inference(tmp_path):
     pred_df = scoring.predict_ml_cheating_prob(df.iloc[[0, 15]], model_path=model_path)
     assert pred_df["ml_cheating_prob"].notna().all()
     assert pred_df.iloc[0]["ml_cheating_prob"] > pred_df.iloc[1]["ml_cheating_prob"]
+
+
+def test_phase2b_cli_flags_and_min_games_filter(tmp_path, monkeypatch):
+    m00 = load_src_module("00_build_baseline.py", "m00_cli_test")
+    m01a = load_src_module("01a_fetch_suspects.py", "m01a_cli_test")
+    m01b = load_src_module("01b_fetch_cheaters.py", "m01b_cli_test")
+    m02 = load_src_module("02_extract_features.py", "m02_cli_test")
+
+    a00 = m00.build_arg_parser().parse_args(["--top-up-min-moves", "3000", "--eval-cache", "cache.db", "--multipv", "2"])
+    assert a00.top_up_min_moves == 3000 and a00.eval_cache == "cache.db" and a00.multipv == 2
+
+    a01a = m01a.build_arg_parser().parse_args(["--controls", "200", "--min-high-elo-per-speed", "15", "--bracket-cap", "25"])
+    assert a01a.controls == 200 and a01a.min_high_elo_per_speed == 15 and a01a.bracket_cap == 25
+
+    a01b = m01b.build_arg_parser().parse_args(["--target-cheaters", "200", "--min-high-elo-per-speed", "15"])
+    assert a01b.target_cheaters == 200 and a01b.min_high_elo_per_speed == 15
+
+    a02 = m02.build_arg_parser().parse_args(["--min-games", "10", "--max-games", "30", "--eval-cache", "c.sqlite"])
+    assert a02.min_games == 10 and a02.max_games == 30 and a02.eval_cache == "c.sqlite"
+
+    # Verify --min-games skips a 1-game file and keeps a 2-game file
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    pgn1 = _make_long_pgn("180+0", site_id="g1")
+    pgn2 = _make_long_pgn("180+0", site_id="g2")
+    (raw_dir / "control_0_alice.pgn").write_text(pgn1, encoding="utf-8")
+    (raw_dir / "control_0_bob.pgn").write_text(
+        (pgn1 + "\n\n" + pgn2).replace('"alice"', '"tmp_u"').replace('"bob"', '"alice"').replace('"tmp_u"', '"bob"'),
+        encoding="utf-8",
+    )
+    seen_files = []
+    monkeypatch.setattr(m02, "resolve_stockfish_path", lambda: "fake_sf")
+    monkeypatch.setattr(m02, "evaluate_pgn_files_parallel", lambda fps, *a, **kw: seen_files.extend(fps) or [])
+    m02.run_feature_extraction(raw_dir=str(raw_dir), out_path=str(tmp_path / "out.parquet"), min_games_per_file=2, force=True)
+    assert len(seen_files) == 1 and seen_files[0].endswith("control_0_bob.pgn")
+
+
+def test_baseline_pooling_and_recompute_global():
+    m00 = load_src_module("00_build_baseline.py", "m00_pool_test")
+    old = {
+        "sample_moves": 1000, "total_moves": 2000, "critical_sample_moves": 500,
+        "wp_loss_mean": 6.0, "wp_loss_std": 8.0, "blunder_rate_mean": 0.14, "blunder_rate_std": 0.35,
+    }
+    new = {
+        "sample_moves": 2000, "total_moves": 4000, "critical_sample_moves": 1000,
+        "wp_loss_mean": 3.0, "wp_loss_std": 5.0, "blunder_rate_mean": 0.08, "blunder_rate_std": 0.27,
+    }
+    pooled = m00.pool_cell_stats(old, new)
+    assert pooled["sample_moves"] == 3000
+    assert pooled["wp_loss_mean"] == pytest.approx(4.0, abs=0.01)
+    assert pooled["blunder_rate_mean"] == pytest.approx(0.10, abs=0.001)
+
+    g = m00.recompute_global_from_brackets({"under_1200": old, "1200_1499": new})
+    assert g["sample_moves"] == 3000
+    assert g["wp_loss_mean"] == pytest.approx(4.0, abs=0.01)
+
+
+def test_blunder_avoidance_fallback_and_top5_game_localization(tmp_path):
+    import json
+    # Build legacy baseline JSON WITHOUT blunder_rate_mean/std to test fallback
+    legacy_base = {
+        "schema_version": 2,
+        "multipv": 2,
+        "benchmarks": {
+            "control_0": {
+                "blitz": {
+                    "global": {
+                        "cp_loss_mean": 50.0, "cp_loss_std": 60.0,
+                        "wp_loss_mean": 5.5, "wp_loss_std": 8.0,
+                        "top1_mean": 0.33, "top1_std": 0.47,
+                        "move_time_mean": 4.0, "move_time_std": 5.0,
+                    }
+                }
+            }
+        },
+    }
+    base_path = tmp_path / "legacy_baseline.json"
+    base_path.write_text(json.dumps(legacy_base), encoding="utf-8")
+    base_df = scoring.load_baseline_df(base_path)
+    assert base_df.iloc[0]["ref_blunder_rate_mean"] == pytest.approx(0.12)
+
+    # 7 games for alice: game_0 has 0% blunders & tiny wp_loss (most suspicious), game_6 has high wp_loss
+    rows = []
+    for g in range(7):
+        for m in range(8):
+            rows.append({
+                "game_id": f"gid{g}",
+                "api_order": g,
+                "date": "2026.01.01",
+                "time_control": "180+0",
+                "speed": "blitz",
+                "player": "alice",
+                "group": "suspect_0",
+                "player_elo": 1700,
+                "move_number": 9 + m,
+                "clock_seconds": 150.0 - m * 4.0,
+                "move_time": 4.0,
+                "best_cp": 20,
+                "cp_loss": 5.0 * g,
+                "wp_loss": 0.5 + 3.0 * g,
+                "top1_match": 1 if (g == 0 or m < 3) else 0,
+                "is_scorable": 1,
+                "is_critical": 1 if m < 4 else 0,
+                "is_recapture": 0,
+                "is_time_scramble": 0,
+                "multipv_gap_cp": 25,
+            })
+    enriched = scoring.enrich_moves_with_baseline(pd.DataFrame(rows), base_df)
+    ranking, _ = scoring.score_profiles_cross_sectional(enriched)
+    assert "blunder_rate" in ranking.columns and "blunder_avoidance_z" in ranking.columns
+    assert ranking.iloc[0]["baseline_blunder_rate"] == pytest.approx(0.12)
+
+    top5 = scoring.extract_top_anomalous_games(enriched, top_n=5)
+    assert len(top5) == 5
+    assert top5.iloc[0]["game_id"] == "gid0"
+    assert top5.iloc[0]["lichess_url"] == "https://lichess.org/gid0"
+    assert top5.iloc[0]["flagged_moves"] == "9,10,11,12"
+
+
+def test_multipv3_gating_rejects_multipv2_baseline(tmp_path):
+    import json
+    base_v2 = tmp_path / "base_v2.json"
+    base_v2.write_text(json.dumps({"multipv": 2}), encoding="utf-8")
+    base_v3 = tmp_path / "base_v3.json"
+    base_v3.write_text(json.dumps({"multipv": 3}), encoding="utf-8")
+
+    # MultiPV=2 passes against MultiPV=2 baseline
+    scoring.validate_multipv_baseline_compat(2, base_v2)
+    # MultiPV=3 MUST fail against MultiPV=2 baseline
+    with pytest.raises(ValueError, match="MultiPV mismatch"):
+        scoring.validate_multipv_baseline_compat(3, base_v2)
+    # MultiPV=3 passes against MultiPV=3 baseline
+    scoring.validate_multipv_baseline_compat(3, base_v3)
+
 

@@ -1,8 +1,11 @@
 import io
 import math
+import multiprocessing
 import os
 import re
+import sqlite3
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
 import chess
 import chess.engine
 import chess.pgn
@@ -39,6 +42,81 @@ def _ensure_src_on_pythonpath():
     parts = [p for p in existing.split(os.pathsep) if p]
     if src_str not in parts:
         os.environ["PYTHONPATH"] = os.pathsep.join([src_str] + parts) if parts else src_str
+
+
+def _open_eval_cache(cache_path: str | Path | None) -> sqlite3.Connection | None:
+    """Open or create an optional local SQLite eval cache keyed by (fen, node_limit, multipv)."""
+    if not cache_path:
+        return None
+    p = Path(cache_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(p), timeout=30.0)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS eval_cache (
+            fen TEXT NOT NULL,
+            node_limit INTEGER NOT NULL,
+            multipv INTEGER NOT NULL,
+            best_uci TEXT,
+            best_cp INTEGER NOT NULL,
+            second_uci TEXT,
+            second_cp INTEGER,
+            multipv_gap_cp INTEGER NOT NULL,
+            PRIMARY KEY (fen, node_limit, multipv)
+        )
+        """
+    )
+    conn.commit()
+    return conn
+
+
+def _cache_get(
+    conn: sqlite3.Connection,
+    fen: str,
+    node_limit: int,
+    multipv: int,
+) -> tuple[chess.Move | None, int, chess.Move | None, int | None, int] | None:
+    row = conn.execute(
+        "SELECT best_uci, best_cp, second_uci, second_cp, multipv_gap_cp "
+        "FROM eval_cache WHERE fen = ? AND node_limit = ? AND multipv = ?",
+        (fen, int(node_limit), int(multipv)),
+    ).fetchone()
+    if row is None:
+        return None
+    best_uci, best_cp, second_uci, second_cp, gap_cp = row
+    best_move = chess.Move.from_uci(best_uci) if best_uci else None
+    second_move = chess.Move.from_uci(second_uci) if second_uci else None
+    return best_move, int(best_cp), second_move, (int(second_cp) if second_cp is not None else None), int(gap_cp)
+
+
+def _cache_put(
+    conn: sqlite3.Connection,
+    fen: str,
+    node_limit: int,
+    multipv: int,
+    best_move: chess.Move | None,
+    best_cp: int,
+    second_move: chess.Move | None,
+    second_cp: int | None,
+    multipv_gap_cp: int,
+) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO eval_cache "
+        "(fen, node_limit, multipv, best_uci, best_cp, second_uci, second_cp, multipv_gap_cp) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            fen,
+            int(node_limit),
+            int(multipv),
+            best_move.uci() if best_move is not None else None,
+            int(best_cp),
+            second_move.uci() if second_move is not None else None,
+            int(second_cp) if second_cp is not None else None,
+            int(multipv_gap_cp),
+        ),
+    )
 
 
 # ==============================================================================
@@ -197,13 +275,21 @@ def compute_win_prob_loss(best_cp: float, played_cp: float) -> float:
     return round(max(0.0, min(100.0, loss)), 3)
 
 
-def analyze_position(
+def _analyze_position_full(
     board: chess.Board,
     engine,
     node_limit: int = NODE_LIMIT,
     multipv: int = MULTIPV,
-) -> tuple[chess.Move | None, int, int | None, int, dict]:
-    """Run Stockfish MultiPV analysis and return (best_move, best_cp, second_cp, multipv_gap_cp, primary_info)."""
+    eval_cache: sqlite3.Connection | None = None,
+) -> tuple[chess.Move | None, int, chess.Move | None, int | None, int, dict | None]:
+    """Run Stockfish MultiPV analysis (with optional SQLite cache) returning #1 and #2 moves/scores."""
+    fen = board.fen() if eval_cache is not None else None
+    if eval_cache is not None and fen is not None:
+        cached = _cache_get(eval_cache, fen, node_limit, multipv)
+        if cached is not None:
+            best_move, best_cp, second_move, second_cp, multipv_gap_cp = cached
+            return best_move, best_cp, second_move, second_cp, multipv_gap_cp, None
+
     turn = board.turn
     limit = chess.engine.Limit(nodes=node_limit)
     if multipv > 1:
@@ -218,12 +304,31 @@ def analyze_position(
     best_cp = score_to_cp(primary["score"], turn)
 
     if len(infos) >= 2 and "score" in infos[1]:
+        second_move = infos[1]["pv"][0] if infos[1].get("pv") else None
         second_cp = score_to_cp(infos[1]["score"], turn)
         multipv_gap_cp = max(0, best_cp - second_cp)
     else:
+        second_move = None
         second_cp = None
         multipv_gap_cp = 10000
 
+    if eval_cache is not None and fen is not None:
+        _cache_put(eval_cache, fen, node_limit, multipv, best_move, best_cp, second_move, second_cp, multipv_gap_cp)
+
+    return best_move, best_cp, second_move, second_cp, multipv_gap_cp, primary
+
+
+def analyze_position(
+    board: chess.Board,
+    engine,
+    node_limit: int = NODE_LIMIT,
+    multipv: int = MULTIPV,
+    eval_cache: sqlite3.Connection | None = None,
+) -> tuple[chess.Move | None, int, int | None, int, dict | None]:
+    """Run Stockfish MultiPV analysis and return (best_move, best_cp, second_cp, multipv_gap_cp, primary_info)."""
+    best_move, best_cp, _, second_cp, multipv_gap_cp, primary = _analyze_position_full(
+        board, engine, node_limit=node_limit, multipv=multipv, eval_cache=eval_cache
+    )
     return best_move, best_cp, second_cp, multipv_gap_cp, primary
 
 
@@ -234,16 +339,24 @@ def resolve_pending_move(
     engine,
     node_limit: int = NODE_LIMIT,
     info: dict | None = None,
+    *,
+    eval_cache: sqlite3.Connection | None = None,
+    post_cp_pov_turn: int | None = None,
 ) -> dict:
-    """Resolve cp_loss and wp_loss for a pending non-top1 scorable move on the post-move board."""
+    """Resolve cp_loss and wp_loss for a pending non-top1/non-top2 scorable move on the post-move board."""
     if board.is_checkmate():
         played_cp = 10000 if board.turn != pending_turn else -10000
     elif board.is_stalemate() or board.is_insufficient_material():
         played_cp = 0
-    else:
-        if info is None:
-            info = engine.analyse(board, chess.engine.Limit(nodes=node_limit))
+    elif info is not None:
         played_cp = score_to_cp(info["score"], pending_turn)
+    elif post_cp_pov_turn is not None:
+        played_cp = post_cp_pov_turn if board.turn == pending_turn else -post_cp_pov_turn
+    else:
+        _, turn_cp, _, _, _, _ = _analyze_position_full(
+            board, engine, node_limit=node_limit, multipv=1, eval_cache=eval_cache
+        )
+        played_cp = turn_cp if board.turn == pending_turn else -turn_cp
 
     pending_move["cp_loss"] = max(0, min(1000, pending_move["best_cp"] - played_cp))
     pending_move["wp_loss"] = compute_win_prob_loss(pending_move["best_cp"], played_cp)
@@ -265,6 +378,7 @@ def evaluate_target_player_game(
     node_limit: int = NODE_LIMIT,
     multipv: int = MULTIPV,
     opening_ply: int = OPENING_PLY_CUTOFF,
+    eval_cache: sqlite3.Connection | None = None,
 ) -> list[dict]:
     """Extract upgraded Win-Probability, MultiPV, and pacing features for one target player's game."""
     white = game.headers.get("White", "").lower()
@@ -307,7 +421,9 @@ def evaluate_target_player_game(
 
         if pending_move is not None:
             rows.append(
-                resolve_pending_move(pending_move, target_color, board, engine, node_limit)
+                resolve_pending_move(
+                    pending_move, target_color, board, engine, node_limit, eval_cache=eval_cache
+                )
             )
             pending_move = None
 
@@ -355,8 +471,8 @@ def evaluate_target_player_game(
                         "is_time_scramble": is_time_scramble,
                     })
                 else:
-                    best_move, best_cp, second_cp, multipv_gap_cp, _ = analyze_position(
-                        board, engine, node_limit=node_limit, multipv=multipv
+                    best_move, best_cp, second_move, second_cp, multipv_gap_cp, _ = _analyze_position_full(
+                        board, engine, node_limit=node_limit, multipv=multipv, eval_cache=eval_cache
                     )
                     is_decided = int(abs(best_cp) > DECIDED_CP_CUTOFF)
                     is_forced = int(multipv_gap_cp > FORCED_GAP_CP)
@@ -367,6 +483,23 @@ def evaluate_target_player_game(
                         and multipv_gap_cp <= CRITICAL_GAP_CP
                     )
                     is_top1 = int(move == best_move)
+                    is_top2 = bool(
+                        not is_top1
+                        and second_move is not None
+                        and second_cp is not None
+                        and move == second_move
+                    )
+
+                    if is_scorable and is_top1:
+                        cp_loss_val = 0
+                        wp_loss_val = 0.0
+                    elif is_scorable and is_top2:
+                        # Reuse Stockfish MultiPV #2 evaluation directly, skipping the post-move search
+                        cp_loss_val = max(0, min(1000, best_cp - second_cp))
+                        wp_loss_val = compute_win_prob_loss(best_cp, second_cp)
+                    else:
+                        cp_loss_val = None
+                        wp_loss_val = None
 
                     record = {
                         "game_id": game_id,
@@ -387,8 +520,8 @@ def evaluate_target_player_game(
                         "best_cp": best_cp,
                         "second_cp": second_cp,
                         "multipv_gap_cp": multipv_gap_cp,
-                        "cp_loss": 0 if (is_scorable and is_top1) else None,
-                        "wp_loss": 0.0 if (is_scorable and is_top1) else None,
+                        "cp_loss": cp_loss_val,
+                        "wp_loss": wp_loss_val,
                         "top1_match": is_top1 if is_scorable else None,
                         "is_decided": is_decided,
                         "is_forced": is_forced,
@@ -398,7 +531,7 @@ def evaluate_target_player_game(
                         "is_time_scramble": is_time_scramble,
                     }
 
-                    if is_scorable and not is_top1:
+                    if is_scorable and not is_top1 and not is_top2:
                         pending_move = record
                     else:
                         rows.append(record)
@@ -411,8 +544,13 @@ def evaluate_target_player_game(
 
     if pending_move is not None:
         rows.append(
-            resolve_pending_move(pending_move, target_color, board, engine, node_limit)
+            resolve_pending_move(
+                pending_move, target_color, board, engine, node_limit, eval_cache=eval_cache
+            )
         )
+
+    if eval_cache is not None:
+        eval_cache.commit()
 
     return rows
 
@@ -427,6 +565,7 @@ def evaluate_baseline_game(
     node_limit: int = NODE_LIMIT,
     multipv: int = MULTIPV,
     opening_ply: int = OPENING_PLY_CUTOFF,
+    eval_cache: sqlite3.Connection | None = None,
 ) -> list[dict]:
     """Evaluate both sides of a baseline PGN game with single-pass reuse, MultiPV=2, and Win Prob Loss."""
     if (
@@ -469,7 +608,9 @@ def evaluate_baseline_game(
             # Resolve previous ply's pending move cleanly without MultiPV search
             if need_resolve:
                 game_rows.append(
-                    resolve_pending_move(pending_move, pending_turn, board, engine, node_limit)
+                    resolve_pending_move(
+                        pending_move, pending_turn, board, engine, node_limit, eval_cache=eval_cache
+                    )
                 )
                 pending_move = None
                 pending_turn = None
@@ -498,14 +639,21 @@ def evaluate_baseline_game(
         elif need_resolve or need_record:
             # Single-pass reuse: MultiPV=2 when recording current move, MultiPV=1 if only resolving pending
             mpv = multipv if need_record else 1
-            best_move, curr_best_cp, _, multipv_gap_cp, primary_info = analyze_position(
-                board, engine, node_limit=node_limit, multipv=mpv
+            best_move, curr_best_cp, second_move, second_cp, multipv_gap_cp, primary_info = _analyze_position_full(
+                board, engine, node_limit=node_limit, multipv=mpv, eval_cache=eval_cache
             )
 
             if need_resolve:
                 game_rows.append(
                     resolve_pending_move(
-                        pending_move, pending_turn, board, engine, node_limit, info=primary_info
+                        pending_move,
+                        pending_turn,
+                        board,
+                        engine,
+                        node_limit,
+                        info=primary_info,
+                        eval_cache=eval_cache,
+                        post_cp_pov_turn=curr_best_cp,
                     )
                 )
                 pending_move = None
@@ -521,11 +669,27 @@ def evaluate_baseline_game(
                     and multipv_gap_cp <= CRITICAL_GAP_CP
                 )
                 is_top1 = int(move == best_move)
+                is_top2 = bool(
+                    not is_top1
+                    and second_move is not None
+                    and second_cp is not None
+                    and move == second_move
+                )
                 is_recapture = int(
                     board.is_capture(move)
                     and prev_move_to_sq is not None
                     and move.to_square == prev_move_to_sq
                 )
+
+                if is_scorable and is_top1:
+                    cp_loss_val = 0
+                    wp_loss_val = 0.0
+                elif is_scorable and is_top2:
+                    cp_loss_val = max(0, min(1000, curr_best_cp - second_cp))
+                    wp_loss_val = compute_win_prob_loss(curr_best_cp, second_cp)
+                else:
+                    cp_loss_val = None
+                    wp_loss_val = None
 
                 rec = {
                     "player": players[turn],
@@ -535,15 +699,15 @@ def evaluate_baseline_game(
                     "move_time": move_time,
                     "multipv_gap_cp": multipv_gap_cp,
                     "best_cp": curr_best_cp,
-                    "cp_loss": 0 if (is_scorable and is_top1) else None,
-                    "wp_loss": 0.0 if (is_scorable and is_top1) else None,
+                    "cp_loss": cp_loss_val,
+                    "wp_loss": wp_loss_val,
                     "top1_match": is_top1 if is_scorable else None,
                     "is_scorable": is_scorable,
                     "is_critical": is_critical,
                     "is_recapture": is_recapture,
                     "is_time_scramble": int(clk < TIME_SCRAMBLE_CLOCK_SEC),
                 }
-                if is_scorable and not is_top1:
+                if is_scorable and not is_top1 and not is_top2:
                     pending_move = rec
                     pending_turn = turn
                 else:
@@ -555,8 +719,13 @@ def evaluate_baseline_game(
 
     if pending_move is not None:
         game_rows.append(
-            resolve_pending_move(pending_move, pending_turn, board, engine, node_limit, info=None)
+            resolve_pending_move(
+                pending_move, pending_turn, board, engine, node_limit, info=None, eval_cache=eval_cache
+            )
         )
+
+    if eval_cache is not None:
+        eval_cache.commit()
 
     return game_rows
 
@@ -574,6 +743,7 @@ def analyze_pgn_file(
     node_limit: int = NODE_LIMIT,
     multipv: int = MULTIPV,
     opening_ply: int = OPENING_PLY_CUTOFF,
+    eval_cache: sqlite3.Connection | None = None,
 ) -> list[dict]:
     """Extract moves from a single player PGN file using a provided Stockfish engine instance."""
     group, is_cheater, target_user = parse_filename_metadata(filepath)
@@ -613,6 +783,7 @@ def analyze_pgn_file(
                     node_limit=node_limit,
                     multipv=multipv,
                     opening_ply=opening_ply,
+                    eval_cache=eval_cache,
                 )
             )
 
@@ -620,10 +791,11 @@ def analyze_pgn_file(
 
 
 def _worker_analyze_pgn_batch(task: tuple) -> tuple[int, list[dict]]:
-    """Evaluate a batch of PGN files in one worker process with explicit engine startup/shutdown."""
-    file_tasks, stockfish_path, node_limit, multipv, opening_ply = task
+    """Evaluate a worker's full slice of PGN files using one persistent Threads=1 Stockfish process."""
+    file_tasks, stockfish_path, node_limit, multipv, opening_ply, eval_cache_path = task
     engine = chess.engine.SimpleEngine.popen_uci(stockfish_path)
     engine.configure({"Threads": WORKER_THREADS, "Hash": WORKER_HASH_MB})
+    eval_cache = _open_eval_cache(eval_cache_path)
     rows = []
     try:
         for filepath, max_games, skip_ids in file_tasks:
@@ -636,18 +808,23 @@ def _worker_analyze_pgn_batch(task: tuple) -> tuple[int, list[dict]]:
                     node_limit=node_limit,
                     multipv=multipv,
                     opening_ply=opening_ply,
+                    eval_cache=eval_cache,
                 )
             )
     finally:
+        if eval_cache is not None:
+            eval_cache.commit()
+            eval_cache.close()
         engine.quit()
     return len(file_tasks), rows
 
 
 def _worker_evaluate_player_pgn_chunk(task: tuple) -> list[dict]:
-    """Evaluate a chunk of one player's games in a worker process with explicit engine shutdown."""
-    indexed_games, stockfish_path, username, group, is_cheater, node_limit, multipv, opening_ply = task
+    """Evaluate a worker's full chunk of one player's games using one persistent Threads=1 Stockfish process."""
+    indexed_games, stockfish_path, username, group, is_cheater, node_limit, multipv, opening_ply, eval_cache_path = task
     engine = chess.engine.SimpleEngine.popen_uci(stockfish_path)
     engine.configure({"Threads": WORKER_THREADS, "Hash": WORKER_HASH_MB})
+    eval_cache = _open_eval_cache(eval_cache_path)
     rows = []
     try:
         for api_order, game_text in indexed_games:
@@ -665,21 +842,26 @@ def _worker_evaluate_player_pgn_chunk(task: tuple) -> list[dict]:
                     node_limit=node_limit,
                     multipv=multipv,
                     opening_ply=opening_ply,
+                    eval_cache=eval_cache,
                 )
             )
     finally:
+        if eval_cache is not None:
+            eval_cache.commit()
+            eval_cache.close()
         engine.quit()
     return rows
 
 
 def _worker_evaluate_baseline_chunk(task: tuple) -> tuple[int, list[dict]]:
-    """Evaluate a batch of baseline PGN games in a worker process with explicit engine shutdown."""
-    speed, game_texts, stockfish_path, min_elo, node_limit, multipv, opening_ply = task
+    """Evaluate a worker's full slice of baseline games using one persistent Threads=1 Stockfish process."""
+    game_items, stockfish_path, min_elo, node_limit, multipv, opening_ply, eval_cache_path = task
     engine = chess.engine.SimpleEngine.popen_uci(stockfish_path)
     engine.configure({"Threads": WORKER_THREADS, "Hash": WORKER_HASH_MB})
+    eval_cache = _open_eval_cache(eval_cache_path)
     rows = []
     try:
-        for game_text in game_texts:
+        for speed, game_text in game_items:
             game = chess.pgn.read_game(io.StringIO(game_text))
             if game is None:
                 continue
@@ -692,11 +874,15 @@ def _worker_evaluate_baseline_chunk(task: tuple) -> tuple[int, list[dict]]:
                     node_limit=node_limit,
                     multipv=multipv,
                     opening_ply=opening_ply,
+                    eval_cache=eval_cache,
                 )
             )
     finally:
+        if eval_cache is not None:
+            eval_cache.commit()
+            eval_cache.close()
         engine.quit()
-    return len(game_texts), rows
+    return len(game_items), rows
 
 
 def split_pgn_texts(pgn_text: str, max_games: int | None = None) -> list[str]:
@@ -731,8 +917,9 @@ def evaluate_pgn_files_parallel(
     opening_ply: int = OPENING_PLY_CUTOFF,
     workers: int = DEFAULT_WORKERS,
     progress_callback=None,
+    eval_cache_path: str | Path | None = None,
 ) -> list[dict]:
-    """Evaluate multiple PGN files concurrently using N x (Threads=1, Hash=64) Stockfish workers."""
+    """Evaluate multiple PGN files concurrently using N persistent (Threads=1, Hash=64) Stockfish workers."""
     if not filepaths:
         return []
 
@@ -743,11 +930,13 @@ def evaluate_pgn_files_parallel(
         file_items.append((fp, max_games_per_file, skip_map.get(player, set())))
 
     eff_workers = max(1, min(int(workers), len(file_items)))
+    cache_str = str(eval_cache_path) if eval_cache_path else None
     all_rows = []
 
     if eff_workers == 1:
         engine = chess.engine.SimpleEngine.popen_uci(stockfish_path)
         engine.configure({"Threads": WORKER_THREADS, "Hash": WORKER_HASH_MB})
+        eval_cache = _open_eval_cache(cache_str)
         try:
             for fp, max_g, skip_ids in file_items:
                 all_rows.extend(
@@ -759,24 +948,40 @@ def evaluate_pgn_files_parallel(
                         node_limit=node_limit,
                         multipv=multipv,
                         opening_ply=opening_ply,
+                        eval_cache=eval_cache,
                     )
                 )
                 if progress_callback is not None:
                     progress_callback(1)
         finally:
+            if eval_cache is not None:
+                eval_cache.commit()
+                eval_cache.close()
             engine.quit()
         return all_rows
 
     _ensure_src_on_pythonpath()
-    # Small balanced batches (4 files/batch) balance progress reporting vs. Stockfish startup overhead
-    batch_size = max(1, min(4, math.ceil(len(file_items) / (eff_workers * 4))))
-    batches = [
-        (file_items[i:i + batch_size], stockfish_path, node_limit, multipv, opening_ply)
-        for i in range(0, len(file_items), batch_size)
+    # Pre-create schema once before workers open WAL connections concurrently
+    if cache_str:
+        init_conn = _open_eval_cache(cache_str)
+        if init_conn is not None:
+            init_conn.close()
+
+    # Round-robin shard across eff_workers so each worker reuses exactly 1 persistent Stockfish process
+    shards: list[list[tuple]] = [[] for _ in range(eff_workers)]
+    for idx, item in enumerate(file_items):
+        shards[idx % eff_workers].append(item)
+    tasks = [
+        (shard, stockfish_path, node_limit, multipv, opening_ply, cache_str)
+        for shard in shards
+        if shard
     ]
 
-    with ProcessPoolExecutor(max_workers=eff_workers) as pool:
-        futures = [pool.submit(_worker_analyze_pgn_batch, batch) for batch in batches]
+    with ProcessPoolExecutor(
+        max_workers=len(tasks),
+        mp_context=multiprocessing.get_context("spawn"),
+    ) as pool:
+        futures = [pool.submit(_worker_analyze_pgn_batch, task) for task in tasks]
         for fut in as_completed(futures):
             n_done, batch_rows = fut.result()
             all_rows.extend(batch_rows)
@@ -798,8 +1003,9 @@ def evaluate_player_pgn_parallel(
     multipv: int = MULTIPV,
     opening_ply: int = OPENING_PLY_CUTOFF,
     workers: int = DEFAULT_WORKERS,
+    eval_cache_path: str | Path | None = None,
 ) -> list[dict]:
-    """Evaluate a single player's multi-game PGN text across N deterministic Stockfish workers."""
+    """Evaluate a single player's multi-game PGN text across N persistent deterministic Stockfish workers."""
     raw_games = split_pgn_texts(pgn_text)
     target_lower = username.lower()
 
@@ -822,9 +1028,11 @@ def evaluate_player_pgn_parallel(
         return []
 
     eff_workers = max(1, min(int(workers), len(eligible)))
+    cache_str = str(eval_cache_path) if eval_cache_path else None
     if eff_workers == 1 or len(eligible) < 4:
         engine = chess.engine.SimpleEngine.popen_uci(stockfish_path)
         engine.configure({"Threads": WORKER_THREADS, "Hash": WORKER_HASH_MB})
+        eval_cache = _open_eval_cache(cache_str)
         rows = []
         try:
             for api_order, g_text in eligible:
@@ -841,24 +1049,36 @@ def evaluate_player_pgn_parallel(
                             node_limit=node_limit,
                             multipv=multipv,
                             opening_ply=opening_ply,
+                            eval_cache=eval_cache,
                         )
                     )
         finally:
+            if eval_cache is not None:
+                eval_cache.commit()
+                eval_cache.close()
             engine.quit()
         return rows
 
     _ensure_src_on_pythonpath()
+    if cache_str:
+        init_conn = _open_eval_cache(cache_str)
+        if init_conn is not None:
+            init_conn.close()
+
     chunks: list[list[tuple[int, str]]] = [[] for _ in range(eff_workers)]
     for idx, item in enumerate(eligible):
         chunks[idx % eff_workers].append(item)
 
     tasks = [
-        (chunk, stockfish_path, target_lower, group, is_cheater, node_limit, multipv, opening_ply)
+        (chunk, stockfish_path, target_lower, group, is_cheater, node_limit, multipv, opening_ply, cache_str)
         for chunk in chunks
         if chunk
     ]
     rows = []
-    with ProcessPoolExecutor(max_workers=len(tasks)) as pool:
+    with ProcessPoolExecutor(
+        max_workers=len(tasks),
+        mp_context=multiprocessing.get_context("spawn"),
+    ) as pool:
         for chunk_rows in pool.map(_worker_evaluate_player_pgn_chunk, tasks):
             rows.extend(chunk_rows)
 
@@ -877,48 +1097,69 @@ def evaluate_baseline_games_parallel(
     workers: int = DEFAULT_WORKERS,
     chunk_size: int = 25,
     progress_callback=None,
+    eval_cache_path: str | Path | None = None,
 ) -> list[dict]:
-    """Evaluate baseline PGN games across N deterministic Stockfish workers."""
-    tasks = []
+    """Evaluate baseline PGN games across N persistent deterministic Stockfish workers."""
+    all_games: list[tuple[str, str]] = []
     for speed, game_texts in speed_to_game_texts.items():
-        for i in range(0, len(game_texts), chunk_size):
-            batch = game_texts[i:i + chunk_size]
-            if batch:
-                tasks.append((speed, batch, stockfish_path, min_elo, node_limit, multipv, opening_ply))
+        for g_text in game_texts:
+            all_games.append((speed, g_text))
 
-    if not tasks:
+    if not all_games:
         return []
 
-    eff_workers = max(1, min(int(workers), len(tasks)))
+    eff_workers = max(1, min(int(workers), len(all_games)))
+    cache_str = str(eval_cache_path) if eval_cache_path else None
     all_rows = []
 
     if eff_workers == 1:
         engine = chess.engine.SimpleEngine.popen_uci(stockfish_path)
         engine.configure({"Threads": WORKER_THREADS, "Hash": WORKER_HASH_MB})
+        eval_cache = _open_eval_cache(cache_str)
         try:
-            for speed, batch, _, m_elo, n_lim, mpv, op_ply in tasks:
-                for g_text in batch:
-                    game = chess.pgn.read_game(io.StringIO(g_text))
-                    if game is not None:
-                        all_rows.extend(
-                            evaluate_baseline_game(
-                                game,
-                                speed=speed,
-                                engine=engine,
-                                min_elo=m_elo,
-                                node_limit=n_lim,
-                                multipv=mpv,
-                                opening_ply=op_ply,
-                            )
+            for idx, (speed, g_text) in enumerate(all_games, start=1):
+                game = chess.pgn.read_game(io.StringIO(g_text))
+                if game is not None:
+                    all_rows.extend(
+                        evaluate_baseline_game(
+                            game,
+                            speed=speed,
+                            engine=engine,
+                            min_elo=min_elo,
+                            node_limit=node_limit,
+                            multipv=multipv,
+                            opening_ply=opening_ply,
+                            eval_cache=eval_cache,
                         )
-                if progress_callback is not None:
-                    progress_callback(len(batch))
+                    )
+                if progress_callback is not None and (idx % chunk_size == 0 or idx == len(all_games)):
+                    progress_callback(chunk_size if idx % chunk_size == 0 else (idx % chunk_size))
         finally:
+            if eval_cache is not None:
+                eval_cache.commit()
+                eval_cache.close()
             engine.quit()
         return all_rows
 
     _ensure_src_on_pythonpath()
-    with ProcessPoolExecutor(max_workers=eff_workers) as pool:
+    if cache_str:
+        init_conn = _open_eval_cache(cache_str)
+        if init_conn is not None:
+            init_conn.close()
+
+    shards: list[list[tuple[str, str]]] = [[] for _ in range(eff_workers)]
+    for idx, item in enumerate(all_games):
+        shards[idx % eff_workers].append(item)
+    tasks = [
+        (shard, stockfish_path, min_elo, node_limit, multipv, opening_ply, cache_str)
+        for shard in shards
+        if shard
+    ]
+
+    with ProcessPoolExecutor(
+        max_workers=len(tasks),
+        mp_context=multiprocessing.get_context("spawn"),
+    ) as pool:
         futures = [pool.submit(_worker_evaluate_baseline_chunk, task) for task in tasks]
         for fut in as_completed(futures):
             n_done, batch_rows = fut.result()

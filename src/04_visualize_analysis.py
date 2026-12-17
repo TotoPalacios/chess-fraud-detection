@@ -167,6 +167,60 @@ def build_summary_kpis(df_players: pd.DataFrame, df_moves: pd.DataFrame) -> dict
     }
 
 
+def build_top_games_map(df_moves: pd.DataFrame, df_players: pd.DataFrame, top_n: int = 5) -> dict:
+    """Precompute top-N most anomalous games per (player, speed) with Lichess URLs and flagged moves."""
+    if df_moves.empty or "game_id" not in df_moves.columns:
+        return {}
+
+    exp_map = {}
+    for row in df_players.itertuples(index=False):
+        key = f"{str(row.player).lower()}|{str(row.speed).lower()}"
+        exp_map[key] = (
+            float(getattr(row, "baseline_wp_loss", np.nan)),
+            float(getattr(row, "baseline_top1_pct", np.nan)),
+        )
+
+    scorable = df_moves[df_moves["is_scorable"] == 1] if "is_scorable" in df_moves.columns else df_moves
+    scorable = scorable.dropna(subset=["wp_loss", "top1_match"]) if "wp_loss" in scorable.columns else scorable
+    if scorable.empty:
+        return {}
+
+    grouped_games: dict[str, list[dict]] = {}
+    for (player, speed, game_id), grp in scorable.groupby(["player", "speed", "game_id"], sort=False):
+        if len(grp) < 6:
+            continue
+        key = f"{str(player).lower()}|{str(speed).lower()}"
+        game_wp = float(grp["wp_loss"].mean())
+        game_top1 = float(grp["top1_match"].mean() * 100.0)
+        exp_wp, exp_top1 = exp_map.get(key, (game_wp, game_top1))
+        if np.isnan(exp_wp):
+            exp_wp = game_wp
+        if np.isnan(exp_top1):
+            exp_top1 = game_top1
+
+        flagged = grp[(grp["is_critical"] == 1) & (grp["top1_match"] == 1)] if "is_critical" in grp.columns else grp[grp["top1_match"] == 1]
+        if flagged.empty:
+            flagged = grp[grp["top1_match"] == 1]
+        move_nums = sorted({int(m) for m in flagged["move_number"].dropna().tolist()})[:8] if "move_number" in flagged.columns else []
+        gid = str(game_id).strip()
+        grouped_games.setdefault(key, []).append({
+            "game_id": gid,
+            "url": f"https://lichess.org/{gid}" if gid else "",
+            "moves": int(len(grp)),
+            "wp": round(game_wp, 2),
+            "exp_wp": round(exp_wp, 2),
+            "delta": round(exp_wp - game_wp, 2),
+            "top1": round(game_top1, 1),
+            "exp_top1": round(exp_top1, 1),
+            "flagged": ",".join(str(m) for m in move_nums),
+        })
+
+    for key in list(grouped_games.keys()):
+        grouped_games[key].sort(key=lambda g: (g["delta"], g["top1"]), reverse=True)
+        grouped_games[key] = grouped_games[key][:top_n]
+    return grouped_games
+
+
 def _interpolated_median(times: pd.Series) -> float:
     """compute continuous interpolated median from 1-second integer clock bins."""
     if times.empty:
@@ -1299,6 +1353,7 @@ HTML_SHELL = r"""<!DOCTYPE html>
   const RAW_DATA = __PLAYERS_JSON__;
   const HOVER_MAP = __HOVER_MAP_JSON__;
   const TIME_CURVES = __TIME_CURVES_JSON__;
+  const TOP_GAMES = __TOP_GAMES_JSON__;
   const COHORT_GAME_ACCURACY = __COHORT_ACC_JSON__;
   const BASE_Y2_MAX = __BASE_Y2_MAX__;
   const SPEED_BASELINES = __SPEED_BASELINES_JSON__;
@@ -1805,6 +1860,36 @@ HTML_SHELL = r"""<!DOCTYPE html>
           <div class="inspector-kpi-sub">${medText}</div>
         </div>
       </div>
+      ${(() => {
+        const tg = TOP_GAMES[selectedKey] || [];
+        if (!tg.length) return "";
+        const rowsHtml = tg.map(g => `
+          <tr>
+            <td><a class="player-link" href="${escapeHtml(g.url)}" target="_blank" rel="noopener">${escapeHtml(g.game_id)}</a></td>
+            <td>${g.moves}</td>
+            <td>${Number(g.wp).toFixed(2)} vs ${Number(g.exp_wp).toFixed(2)}</td>
+            <td>${Number(g.top1).toFixed(1)}% vs ${Number(g.exp_top1).toFixed(1)}%</td>
+            <td>${escapeHtml(g.flagged || "—")}</td>
+          </tr>
+        `).join("");
+        return `
+          <div style="margin-top:12px;">
+            <div class="inspector-kpi-label" style="margin-bottom:6px;">Top ${tg.length} Most Anomalous Games (WP Loss vs. Expected)</div>
+            <table style="width:100%;font-size:12px;border-collapse:collapse;">
+              <thead>
+                <tr>
+                  <th style="text-align:left;padding:4px 6px;">Game</th>
+                  <th style="text-align:left;padding:4px 6px;">Moves</th>
+                  <th style="text-align:left;padding:4px 6px;">WP Loss (Obs vs Exp)</th>
+                  <th style="text-align:left;padding:4px 6px;">Top-1 % (Obs vs Exp)</th>
+                  <th style="text-align:left;padding:4px 6px;">Flagged Moves</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        `;
+      })()}
     `;
 
     renderTable();
@@ -2686,6 +2771,7 @@ def build_interactive_dashboard(
     players_json = _safe_json_for_script(df_players.sort_values(by="fraud_risk_score", ascending=False).to_json(orient="records"))
     hover_map_json = _safe_json_for_script(json.dumps(hover_map))
     time_curves_json = _safe_json_for_script(json.dumps(build_player_time_curves(df_moves)))
+    top_games_json = _safe_json_for_script(json.dumps(build_top_games_map(df_moves, df_players)))
     cohort_acc_json = _safe_json_for_script(json.dumps(cohort_acc_map))
 
     final_html = (
@@ -2712,6 +2798,7 @@ def build_interactive_dashboard(
         .replace("__PLAYERS_JSON__", players_json)
         .replace("__HOVER_MAP_JSON__", hover_map_json)
         .replace("__TIME_CURVES_JSON__", time_curves_json)
+        .replace("__TOP_GAMES_JSON__", top_games_json)
         .replace("__COHORT_ACC_JSON__", cohort_acc_json)
         .replace("__BASE_Y2_MAX__", str(y_max_p2))
         .replace("__SPEED_BASELINES_JSON__", _safe_json_for_script(json.dumps(speed_baselines)))

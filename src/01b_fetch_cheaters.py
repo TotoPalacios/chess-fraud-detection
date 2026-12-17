@@ -1,3 +1,4 @@
+import argparse
 import os
 import re
 import sys
@@ -25,6 +26,8 @@ CLIENT = LichessClient(token=LICHESS_TOKEN, min_interval=0.4)
 TARGET_CHEATERS = 50
 CHEATER_SPEED_TARGETS = {"blitz": 25, "rapid": 25}
 CHEATER_BRACKET_CAP = 12  # max cheaters per (speed, elo_bracket) cell
+MIN_HIGH_ELO_PER_SPEED = 0
+HIGH_ELO_BRACKETS = frozenset({"2100_2399", "2400_plus"})
 GAMES_PER_USER = 30
 MAX_SEED_USERS = 80   # max accounts to crawl opponents from
 
@@ -120,24 +123,33 @@ def _assign_cheater_speed(
     profile: dict,
     speed_counts: dict[str, int],
     cell_counts: dict[tuple[str, str], int],
+    high_elo_counts: dict[str, int] | None = None,
 ) -> tuple[str, str] | None:
     """Assign a tosViolation profile to an under-filled (speed, elo_bracket) cell."""
     perfs = profile.get("perfs", {})
+    high_counts = high_elo_counts if high_elo_counts is not None else {"blitz": 0, "rapid": 0}
     options = []
     for sp in ("blitz", "rapid"):
-        if speed_counts[sp] >= CHEATER_SPEED_TARGETS[sp]:
+        sp_target = CHEATER_SPEED_TARGETS[sp]
+        if speed_counts[sp] >= sp_target:
             continue
         sp_perf = perfs.get(sp, {})
         sp_games = sp_perf.get("games", 0) or 0
         sp_elo = sp_perf.get("rating", 0) or 0
         if sp_games >= 10 and sp_elo > 0:
             bracket = get_elo_bracket(sp_elo)
+            is_high = bracket in HIGH_ELO_BRACKETS
+            rem_slots = sp_target - speed_counts[sp]
+            rem_high_needed = max(0, MIN_HIGH_ELO_PER_SPEED - high_counts[sp])
+            if not is_high and rem_slots <= rem_high_needed:
+                continue
             if cell_counts.get((sp, bracket), 0) < CHEATER_BRACKET_CAP:
-                options.append((speed_counts[sp], cell_counts.get((sp, bracket), 0), sp, bracket))
+                priority = (0 if (is_high and rem_high_needed > 0) else 1, speed_counts[sp], cell_counts.get((sp, bracket), 0))
+                options.append((priority, sp, bracket))
     if not options:
         return None
     options.sort()
-    _, _, chosen_sp, chosen_bracket = options[0]
+    _, chosen_sp, chosen_bracket = options[0]
     return chosen_sp, chosen_bracket
 
 
@@ -154,6 +166,7 @@ def snowball_cheaters(seed_users: list[str]) -> tuple[list[str], dict[str, str]]
     cheaters_lower = set()
     cheater_speed_map: dict[str, str] = {}
     speed_counts = {"blitz": 0, "rapid": 0}
+    high_elo_counts = {"blitz": 0, "rapid": 0}
     cell_counts: dict[tuple[str, str], int] = {}
 
     for existing in glob.glob(os.path.join(RAW_DIR, "cheater_1_*.pgn")):
@@ -176,7 +189,7 @@ def snowball_cheaters(seed_users: list[str]) -> tuple[list[str], dict[str, str]]
             uname = p["username"]
             if uname.lower() in cheaters_lower:
                 continue
-            assigned = _assign_cheater_speed(p, speed_counts, cell_counts)
+            assigned = _assign_cheater_speed(p, speed_counts, cell_counts, high_elo_counts)
             if assigned is None:
                 continue
             sp, bracket = assigned
@@ -184,6 +197,8 @@ def snowball_cheaters(seed_users: list[str]) -> tuple[list[str], dict[str, str]]
             cheaters.append(uname)
             cheater_speed_map[uname] = sp
             speed_counts[sp] += 1
+            if bracket in HIGH_ELO_BRACKETS:
+                high_elo_counts[sp] += 1
             cell_counts[(sp, bracket)] = cell_counts.get((sp, bracket), 0) + 1
             queue.appendleft(uname)
             tqdm.write(f"    [CHEATER_1] {uname} ({sp}/{bracket}, {len(cheaters)}/{TARGET_CHEATERS})")
@@ -236,7 +251,33 @@ def download_user_pgns(username: str, perf_type: str = "blitz,rapid") -> bool:
     return False
 
 
-def main():
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Snowball-crawl matched Lichess tosViolation cheater_1 cohort.")
+    parser.add_argument("--target-cheaters", type=int, default=50, help="Target total cheater_1 accounts (split 50/50 Blitz/Rapid).")
+    parser.add_argument("--min-high-elo-per-speed", type=int, default=0, help="Reserved minimum 2100_2399/2400_plus cheaters per speed.")
+    parser.add_argument("--bracket-cap", type=int, default=None, help="Max cheaters per (speed, elo_bracket) cell.")
+    parser.add_argument("--max-seeds", type=int, default=80, help="Max seed players to crawl opponents from.")
+    parser.add_argument("--games-per-user", type=int, default=30, help="Max recent games to download per player.")
+    return parser
+
+
+def main(argv: list[str] | None = None):
+    global TARGET_CHEATERS, CHEATER_BRACKET_CAP, MIN_HIGH_ELO_PER_SPEED, GAMES_PER_USER, MAX_SEED_USERS
+    args = build_arg_parser().parse_args(argv)
+
+    TARGET_CHEATERS = max(2, int(args.target_cheaters))
+    half = TARGET_CHEATERS // 2
+    CHEATER_SPEED_TARGETS["blitz"] = half
+    CHEATER_SPEED_TARGETS["rapid"] = TARGET_CHEATERS - half
+    MIN_HIGH_ELO_PER_SPEED = max(0, int(args.min_high_elo_per_speed))
+    CHEATER_BRACKET_CAP = (
+        max(1, int(args.bracket_cap))
+        if args.bracket_cap is not None
+        else max(12, (half // 3) + 2)
+    )
+    GAMES_PER_USER = max(1, int(args.games_per_user))
+    MAX_SEED_USERS = max(10, int(args.max_seeds))
+
     print("[+] LICHESS_TOKEN loaded from .env/env." if LICHESS_TOKEN else "[!] Warning: LICHESS_TOKEN not set.")
 
     seeds = get_seed_users()

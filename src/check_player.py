@@ -44,7 +44,9 @@ from chess_fairplay.scoring import (
     MIN_HISTORY_GAMES,
     MIN_RECENT_GAMES,
     compute_order_bias,
+    enrich_moves_with_baseline,
     evaluate_self_baseline as _evaluate_self_baseline,
+    extract_top_anomalous_games,
     load_baseline_df,
     predict_ml_cheating_prob,
     save_custom_player_result,
@@ -74,6 +76,7 @@ def extract_player_moves(
     node_limit: int = NODE_LIMIT,
     multipv: int = MULTIPV,
     opening_ply: int = OPENING_PLY_CUTOFF,
+    eval_cache_path: str | Path | None = None,
 ) -> list[dict]:
     """Extract upgraded moves for one player (parallel across workers when engine is None)."""
     if engine is None:
@@ -87,6 +90,7 @@ def extract_player_moves(
             multipv=multipv,
             opening_ply=opening_ply,
             workers=workers,
+            eval_cache_path=eval_cache_path,
         )
 
     # Sequential path when caller passes an explicit/mock engine instance (e.g. unit tests)
@@ -152,6 +156,7 @@ def main():
     parser.add_argument("--recent-games", type=int, default=DEFAULT_RECENT_WINDOW, help="Target recent window size per speed")
     parser.add_argument("--min-history", type=int, default=MIN_HISTORY_GAMES, help="Minimum prior games per speed for self-baseline")
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="Number of parallel Stockfish workers")
+    parser.add_argument("--eval-cache", type=str, default=None, help="Optional local SQLite eval cache path")
     args = parser.parse_args()
 
     print(f"[*] Downloading up to {args.games} Blitz/Rapid games for '{args.user}'...")
@@ -169,6 +174,7 @@ def main():
         engine=None,
         stockfish_path=sf_path,
         workers=args.workers,
+        eval_cache_path=args.eval_cache,
     )
 
     if not rows:
@@ -192,14 +198,22 @@ def main():
     print(f"\n[OK] Evaluated {len(moves_df)} moves for '{args.user}':\n")
     display_cols = [
         "player", "speed", "max_elo", "temporal_status", "historical_games", "recent_games",
-        "avg_wp_loss", "avg_cp_loss", "top1_pct", "time_cv", "fast_recapture_rate",
-        "complexity_time_corr", "temporal_anomaly_score", "behavior_change_flag",
+        "avg_wp_loss", "avg_cp_loss", "top1_pct", "blunder_rate", "blunder_avoidance_z",
+        "time_cv", "fast_recapture_rate", "complexity_time_corr",
+        "temporal_anomaly_score", "behavior_change_flag",
         "cross_sectional_score", "fraud_risk_score", "ml_cheating_prob", "risk_tier",
     ]
     avail_cols = [c for c in display_cols if c in result_df.columns]
     print(result_df[avail_cols].to_string(index=False))
     if "ml_cheating_prob" in avail_cols:
         print("\n[Note] ml_cheating_prob is a balanced-cohort score calibrated on a 50/50 sample (40 cheaters / 40 controls), not real-world Lichess prevalence.")
+
+    top_games = extract_top_anomalous_games(enrich_moves_with_baseline(moves_df, baseline_df), top_n=5)
+    if not top_games.empty:
+        print("\n[*] Top 5 Most Anomalous Games (by WP Loss vs. Expected):")
+        game_cols = ["speed", "lichess_url", "scorable_moves", "game_wp_loss", "exp_wp_loss", "game_top1_pct", "exp_top1_pct", "flagged_moves"]
+        print(top_games[game_cols].to_string(index=False))
+
     print(f"\n[*] Saved result log to {OUT_CUSTOM_CSV}")
 
 

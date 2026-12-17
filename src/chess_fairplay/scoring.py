@@ -18,6 +18,7 @@ from sklearn.preprocessing import StandardScaler
 
 from chess_fairplay.config import (
     BASELINE_JSON,
+    BLUNDER_WP_LOSS_THRESHOLD,
     CLASSIFIER_MODEL_PATH,
     CP_LOSS_CAP,
     CUSTOM_CHECK_CSV,
@@ -63,6 +64,31 @@ def classify_risk_tier(score: float) -> str:
     return "NORMAL"
 
 
+def validate_multipv_baseline_compat(
+    requested_multipv: int,
+    baseline_json_path: str | Path = BASELINE_JSON,
+) -> None:
+    """Gate MultiPV=3 features so MultiPV=3 evals can never be compared against MultiPV=2 baselines."""
+    req = int(requested_multipv)
+    if req <= 2:
+        return
+    path = Path(baseline_json_path)
+    if not path.is_file():
+        raise ValueError(
+            f"MultiPV={req} requires a matching MultiPV={req} baseline at {path}. "
+            f"Rebuild baseline first: python src/00_build_baseline.py --force --multipv {req}"
+        )
+    with path.open("r", encoding="utf-8") as f:
+        payload = json.load(f)
+    base_mpv = int(payload.get("multipv", 2))
+    if base_mpv != req:
+        raise ValueError(
+            f"MultiPV mismatch: requested MultiPV={req}, but {path} was calibrated with MultiPV={base_mpv}. "
+            f"MultiPV={req} evals cannot be compared against MultiPV={base_mpv} baselines. "
+            f"Rebuild first with: python src/00_build_baseline.py --force --multipv {req}"
+        )
+
+
 def load_baseline_df(json_path: str | Path = BASELINE_JSON) -> pd.DataFrame:
     """Flatten baseline_stats.json into a tabular DataFrame for DuckDB/Python joins."""
     path = Path(json_path)
@@ -87,6 +113,8 @@ def load_baseline_df(json_path: str | Path = BASELINE_JSON) -> pd.DataFrame:
             top1_std = max(metrics["top1_std"], 0.05)
             crit_top1_mean = metrics.get("critical_top1_mean", top1_mean)
             crit_top1_std = max(metrics.get("critical_top1_std", top1_std), 0.05)
+            blunder_mean = metrics.get("blunder_rate_mean", 0.12)
+            blunder_std = max(metrics.get("blunder_rate_std", 0.10), 0.05)
 
             cv_mean = metrics.get("winsor_time_cv_mean", metrics.get("time_cv_mean", 1.05))
             cv_std = max(metrics.get("winsor_time_cv_std", metrics.get("time_cv_std", 0.25)), 0.12)
@@ -112,6 +140,8 @@ def load_baseline_df(json_path: str | Path = BASELINE_JSON) -> pd.DataFrame:
                 "ref_top1_std": float(top1_std),
                 "ref_critical_top1_mean": float(crit_top1_mean),
                 "ref_critical_top1_std": float(crit_top1_std),
+                "ref_blunder_rate_mean": float(blunder_mean),
+                "ref_blunder_rate_std": float(blunder_std),
                 "ref_time_mean": float(metrics["move_time_mean"]),
                 "ref_time_std": max(float(metrics["move_time_std"]), 0.5),
                 "ref_time_cv_mean": float(cv_mean),
@@ -377,6 +407,8 @@ def enrich_moves_with_baseline(
         COALESCE(r_exact.ref_top1_std, r_glob.ref_top1_std) AS ref_top1_std,
         COALESCE(r_exact.ref_critical_top1_mean, r_glob.ref_critical_top1_mean) AS ref_critical_top1_mean,
         COALESCE(r_exact.ref_critical_top1_std, r_glob.ref_critical_top1_std) AS ref_critical_top1_std,
+        COALESCE(r_exact.ref_blunder_rate_mean, r_glob.ref_blunder_rate_mean) AS ref_blunder_rate_mean,
+        COALESCE(r_exact.ref_blunder_rate_std, r_glob.ref_blunder_rate_std) AS ref_blunder_rate_std,
         COALESCE(r_exact.ref_time_mean, r_glob.ref_time_mean) AS ref_time_mean,
         COALESCE(r_exact.ref_time_std, r_glob.ref_time_std) AS ref_time_std,
         COALESCE(r_exact.ref_time_cv_mean, r_glob.ref_time_cv_mean) AS ref_time_cv_mean,
@@ -619,6 +651,18 @@ def score_profiles_cross_sectional(
         exp_top1 = float(scorable["ref_top1_mean"].mean())
         exp_top1_std = float(scorable["ref_top1_std"].mean())
         exp_critical_top1 = float(scorable["ref_critical_top1_mean"].mean())
+        exp_blunder_rate = (
+            float(scorable["ref_blunder_rate_mean"].mean())
+            if "ref_blunder_rate_mean" in scorable.columns and scorable["ref_blunder_rate_mean"].notna().any()
+            else 0.12
+        )
+        exp_blunder_rate_std = (
+            float(scorable["ref_blunder_rate_std"].mean())
+            if "ref_blunder_rate_std" in scorable.columns and scorable["ref_blunder_rate_std"].notna().any()
+            else 0.10
+        )
+        blunder_rate = round(float((scorable["wp_loss"] > BLUNDER_WP_LOSS_THRESHOLD).mean()), 4)
+        blunder_avoidance_z = round((exp_blunder_rate - blunder_rate) / max(exp_blunder_rate_std, 0.05), 2)
         exp_time_cv = float(grp["ref_time_cv_mean"].mean())
         exp_time_cv_std = float(grp["ref_time_cv_std"].mean())
         exp_time_iqr = float(grp["ref_time_iqr_mean"].mean())
@@ -709,6 +753,9 @@ def score_profiles_cross_sectional(
             "critical_top1_pct": critical_top1_pct,
             "baseline_critical_top1_pct": round(exp_critical_top1 * 100.0, 2),
             "critical_top1_excess": cs["critical_top1_excess"],
+            "blunder_rate": blunder_rate,
+            "baseline_blunder_rate": round(exp_blunder_rate, 4),
+            "blunder_avoidance_z": blunder_avoidance_z,
             "avg_move_time": pacing["avg_move_time"],
             "time_cv": pacing["winsorized_time_cv"],
             "raw_time_cv": pacing["raw_time_cv"],
@@ -737,6 +784,68 @@ def score_profiles_cross_sectional(
         ascending=[False, True, True],
     ).reset_index(drop=True)
     return ranking_df, games_df
+
+
+def extract_top_anomalous_games(
+    enriched_df: pd.DataFrame,
+    *,
+    top_n: int = 5,
+    min_game_moves: int = 6,
+) -> pd.DataFrame:
+    """Return top-N most anomalous games per (player, speed) with Lichess URL, accuracy vs expected, and flagged moves."""
+    if enriched_df.empty:
+        return pd.DataFrame()
+
+    rows = []
+    for (player, speed, game_id), grp in enriched_df.groupby(["player", "speed", "game_id"], sort=False):
+        scorable = grp[grp["is_scorable"] == 1].dropna(subset=["wp_loss", "top1_match"])
+        if len(scorable) < min_game_moves:
+            continue
+
+        game_wp = float(scorable["wp_loss"].mean())
+        exp_wp = (
+            float(scorable["ref_wp_loss_mean"].mean())
+            if "ref_wp_loss_mean" in scorable.columns and scorable["ref_wp_loss_mean"].notna().any()
+            else game_wp
+        )
+        game_top1 = float(scorable["top1_match"].mean() * 100.0)
+        exp_top1 = (
+            float(scorable["ref_top1_mean"].mean() * 100.0)
+            if "ref_top1_mean" in scorable.columns and scorable["ref_top1_mean"].notna().any()
+            else game_top1
+        )
+        game_blunder = float((scorable["wp_loss"] > BLUNDER_WP_LOSS_THRESHOLD).mean())
+
+        flagged = scorable[(scorable["is_critical"] == 1) & (scorable["top1_match"] == 1)]
+        if flagged.empty:
+            flagged = scorable[scorable["top1_match"] == 1]
+        move_nums = sorted({int(m) for m in flagged["move_number"].dropna().tolist()})[:8] if "move_number" in flagged.columns else []
+
+        gid_clean = str(game_id).strip()
+        rows.append({
+            "player": str(player).lower(),
+            "speed": str(speed).lower(),
+            "game_id": gid_clean,
+            "lichess_url": f"https://lichess.org/{gid_clean}" if gid_clean else "",
+            "date": str(grp["date"].iloc[0]) if "date" in grp.columns else "",
+            "scorable_moves": int(len(scorable)),
+            "game_wp_loss": round(game_wp, 2),
+            "exp_wp_loss": round(exp_wp, 2),
+            "wp_loss_delta": round(exp_wp - game_wp, 2),
+            "game_top1_pct": round(game_top1, 1),
+            "exp_top1_pct": round(exp_top1, 1),
+            "game_blunder_rate": round(game_blunder, 3),
+            "flagged_moves": ",".join(str(m) for m in move_nums),
+        })
+
+    if not rows:
+        return pd.DataFrame()
+
+    df = pd.DataFrame(rows).sort_values(
+        by=["player", "speed", "wp_loss_delta", "game_top1_pct"],
+        ascending=[True, True, False, False],
+    )
+    return df.groupby(["player", "speed"], sort=False).head(top_n).reset_index(drop=True)
 
 
 # ==============================================================================

@@ -213,3 +213,116 @@ def test_read_env_value_and_custom_result_dedup(tmp_path):
     assert "checked_at" in combined.columns
     blitz_row = combined[(combined["player"] == "alice") & (combined["speed"] == "blitz")].iloc[0]
     assert blitz_row["fraud_risk_score"] == 25.0
+
+
+def _build_two_move_scorable_game() -> chess.pgn.Game:
+    """Build a >16-ply Blitz game with 2 scorable White moves (ply 17: c1e3, ply 19: d1e2)."""
+    game = chess.pgn.Game()
+    game.headers["Site"] = "https://lichess.org/cachetest1"
+    game.headers["White"] = "alice"
+    game.headers["Black"] = "bob"
+    game.headers["WhiteElo"] = "1800"
+    game.headers["BlackElo"] = "1800"
+    game.headers["TimeControl"] = "180+0"
+    game.headers["UTCDate"] = "2026.01.01"
+    game.headers["UTCTime"] = "12:00:00"
+
+    moves_and_clks = [
+        ("e2e4", "0:03:00"), ("e7e5", "0:03:00"),
+        ("g1f3", "0:02:58"), ("b8c6", "0:02:58"),
+        ("f1c4", "0:02:56"), ("g8f6", "0:02:56"),
+        ("d2d3", "0:02:54"), ("h7h6", "0:02:54"),
+        ("b1c3", "0:02:52"), ("a7a6", "0:02:52"),
+        ("a2a3", "0:02:50"), ("f8c5", "0:02:50"),
+        ("h2h3", "0:02:48"), ("d7d6", "0:02:48"),
+        ("e1g1", "0:02:46"), ("e8g8", "0:02:46"),
+        ("c1e3", "0:02:42"), ("c5b6", "0:02:42"),
+        ("d1e2", "0:02:37"),
+    ]
+    node = game
+    for uci, clk in moves_and_clks:
+        node = node.add_variation(chess.Move.from_uci(uci))
+        node.comments.append(f"[%clk {clk}]")
+    return game
+
+
+def test_multipv2_match_skips_post_move_search():
+    class CountingMultiPVEngine:
+        def __init__(self):
+            self.calls = []
+
+        def analyse(self, board, limit, multipv=1):
+            self.calls.append((board.fen(), multipv))
+            legal = list(board.legal_moves)
+            played_ply17 = chess.Move.from_uci("c1e3")
+            if multipv > 1 and played_ply17 in legal:
+                # Make c1e3 the MultiPV #2 move (best_cp=80, second_cp=35 -> gap=45)
+                other = next(m for m in legal if m != played_ply17)
+                return [
+                    {"score": chess.engine.PovScore(chess.engine.Cp(80), board.turn), "pv": [other]},
+                    {"score": chess.engine.PovScore(chess.engine.Cp(35), board.turn), "pv": [played_ply17]},
+                ]
+            if multipv > 1:
+                # For ply 19 (d1e2), pick two other moves so d1e2 triggers post-move search
+                non_played = [m for m in legal if m != chess.Move.from_uci("d1e2")]
+                return [
+                    {"score": chess.engine.PovScore(chess.engine.Cp(60), board.turn), "pv": [non_played[0]]},
+                    {"score": chess.engine.PovScore(chess.engine.Cp(40), board.turn), "pv": [non_played[1]]},
+                ]
+            # Post-move multipv=1 search (board.turn is Black, so -10 for Black == +10 for White)
+            return {"score": chess.engine.PovScore(chess.engine.Cp(-10), board.turn), "pv": [legal[0]]}
+
+    mock = CountingMultiPVEngine()
+    game = _build_two_move_scorable_game()
+    rows = eng.evaluate_target_player_game(
+        game, target_user="alice", group="control_0", is_cheater=0, engine=mock, node_limit=1000
+    )
+
+    assert len(rows) == 2
+    # Ply 17 matched MultiPV #2 -> reused second_cp=35 directly (cp_loss=45), NO post-move multipv=1 call!
+    assert rows[0]["cp_loss"] == 45
+    assert rows[0]["wp_loss"] == eng.compute_win_prob_loss(80, 35)
+    assert rows[0]["top1_match"] == 0
+    # Ply 19 was neither #1 nor #2 -> triggered 1 post-move multipv=1 call (cp_loss = 60 - 10 = 50)
+    assert rows[1]["cp_loss"] == 50
+    assert [mpv for _, mpv in mock.calls] == [2, 2, 1]
+
+
+def test_sqlite_eval_cache_parity_and_hit(tmp_path):
+    sf_path = config.resolve_stockfish_path()
+    game = _build_two_move_scorable_game()
+    cache_path = tmp_path / "eval_cache.sqlite"
+
+    sf = chess.engine.SimpleEngine.popen_uci(sf_path)
+    sf.configure({"Threads": config.WORKER_THREADS, "Hash": config.WORKER_HASH_MB})
+    try:
+        uncached_rows = eng.evaluate_target_player_game(
+            game, target_user="alice", group="control_0", is_cheater=0, engine=sf, node_limit=1000
+        )
+        sf.configure({"Clear Hash": None})
+        conn = eng._open_eval_cache(cache_path)
+        try:
+            populated_rows = eng.evaluate_target_player_game(
+                game, target_user="alice", group="control_0", is_cheater=0, engine=sf, node_limit=1000, eval_cache=conn
+            )
+        finally:
+            conn.close()
+    finally:
+        sf.quit()
+
+    class FailOnCallEngine:
+        def analyse(self, *args, **kwargs):
+            raise AssertionError("Engine should not be invoked on warm SQLite cache hit")
+
+    conn2 = eng._open_eval_cache(cache_path)
+    try:
+        cached_rows = eng.evaluate_target_player_game(
+            game, target_user="alice", group="control_0", is_cheater=0, engine=FailOnCallEngine(), node_limit=1000, eval_cache=conn2
+        )
+    finally:
+        conn2.close()
+
+    assert len(uncached_rows) == len(populated_rows) == len(cached_rows) == 2
+    assert populated_rows == uncached_rows
+    assert cached_rows == uncached_rows
+

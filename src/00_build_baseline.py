@@ -16,9 +16,11 @@ if _SRC_DIR not in sys.path:
 
 from chess_fairplay.config import (
     BASELINE_JSON,
+    BLUNDER_WP_LOSS_THRESHOLD,
     CP_LOSS_CAP,
     DATA_REF_DIR,
     DEFAULT_WORKERS,
+    ELO_BRACKETS,
     MULTIPV,
     NODE_LIMIT,
     OPENING_PLY_CUTOFF,
@@ -484,6 +486,10 @@ def _summarize_group(grp: pd.DataFrame, pacing_defaults: dict | None = None) -> 
         crit_mean = round(float(scorable["top1_match"].mean()), 4)
         crit_std = round(max(float(scorable["top1_match"].std(ddof=1)), 0.05), 4)
 
+    blunders = (scorable["wp_loss"] > BLUNDER_WP_LOSS_THRESHOLD).astype(float)
+    blunder_mean = round(float(blunders.mean()), 4)
+    blunder_std = round(max(float(blunders.std(ddof=1)), 0.05), 4) if len(blunders) > 1 else 0.10
+
     pacing = _compute_player_pacing_benchmarks(grp, defaults=pacing_defaults)
 
     return {
@@ -502,10 +508,78 @@ def _summarize_group(grp: pd.DataFrame, pacing_defaults: dict | None = None) -> 
         "top1_std": round(float(scorable["top1_match"].std(ddof=1)), 4) if len(scorable) > 1 else 0.48,
         "critical_top1_mean": crit_mean,
         "critical_top1_std": crit_std,
+        "blunder_rate_mean": blunder_mean,
+        "blunder_rate_std": blunder_std,
         "move_time_mean": round(float(grp["move_time"].mean()), 3),
         "move_time_std": round(float(grp["move_time"].std(ddof=1)), 3) if len(grp) > 1 else 5.0,
         **pacing,
     }
+
+
+_POOL_MEAN_STD_SPECS = (
+    ("cp_loss_mean", "cp_loss_std", "sample_moves", 3),
+    ("capped_cp_loss_mean", "capped_cp_loss_std", "sample_moves", 3),
+    ("wp_loss_mean", "wp_loss_std", "sample_moves", 3),
+    ("capped_wp_loss_mean", "capped_wp_loss_std", "sample_moves", 3),
+    ("top1_mean", "top1_std", "sample_moves", 4),
+    ("critical_top1_mean", "critical_top1_std", "critical_sample_moves", 4),
+    ("blunder_rate_mean", "blunder_rate_std", "sample_moves", 4),
+    ("move_time_mean", "move_time_std", "total_moves", 3),
+    ("time_cv_mean", "time_cv_std", "total_moves", 4),
+    ("winsor_time_cv_mean", "winsor_time_cv_std", "total_moves", 4),
+    ("time_iqr_ratio_mean", "time_iqr_ratio_std", "total_moves", 4),
+    ("fast_recapture_mean", "fast_recapture_std", "total_moves", 4),
+    ("complexity_time_corr_mean", "complexity_time_corr_std", "total_moves", 4),
+)
+
+
+def pool_cell_stats(old: dict, new: dict) -> dict:
+    """Pool two bracket summary dicts via exact sample-weighted moment combination (never overwriting)."""
+    if not old:
+        return dict(new)
+    if not new:
+        return dict(old)
+
+    pooled = {
+        "sample_moves": int(old.get("sample_moves", 0)) + int(new.get("sample_moves", 0)),
+        "total_moves": int(old.get("total_moves", 0)) + int(new.get("total_moves", 0)),
+        "critical_sample_moves": int(old.get("critical_sample_moves", 0)) + int(new.get("critical_sample_moves", 0)),
+    }
+    for mk, sk, wk, ndigits in _POOL_MEAN_STD_SPECS:
+        has_old = mk in old and sk in old
+        has_new = mk in new and sk in new
+        if has_old and has_new:
+            w1 = float(old.get(wk, 0))
+            w2 = float(new.get(wk, 0))
+            wsum = w1 + w2
+            if wsum <= 0:
+                pooled[mk] = new[mk]
+                pooled[sk] = new[sk]
+                continue
+            m1, s1 = float(old[mk]), float(old[sk])
+            m2, s2 = float(new[mk]), float(new[sk])
+            m = (w1 * m1 + w2 * m2) / wsum
+            var = (w1 * (s1 ** 2 + (m1 - m) ** 2) + w2 * (s2 ** 2 + (m2 - m) ** 2)) / wsum
+            pooled[mk] = round(m, ndigits)
+            pooled[sk] = round(float(np.sqrt(max(var, 0.0))), ndigits)
+        elif has_new:
+            pooled[mk] = new[mk]
+            pooled[sk] = new[sk]
+        elif has_old:
+            pooled[mk] = old[mk]
+            pooled[sk] = old[sk]
+    return pooled
+
+
+def recompute_global_from_brackets(speed_dict: dict) -> dict:
+    """Recompute a speed's 'global' benchmark as the exact sample-weighted aggregate across its Elo brackets."""
+    cells = [speed_dict[br] for br in ELO_BRACKETS if br in speed_dict]
+    if not cells:
+        return speed_dict.get("global", {})
+    agg = dict(cells[0])
+    for c in cells[1:]:
+        agg = pool_cell_stats(agg, c)
+    return agg
 
 
 def _load_games_for_calibration(max_games_per_speed: int | None = None) -> dict[str, list[str]]:
@@ -543,6 +617,7 @@ def calibrate_from_pgns(
     workers: int = DEFAULT_WORKERS,
     node_limit: int = NODE_LIMIT,
     multipv: int = MULTIPV,
+    eval_cache_path: str | Path | None = None,
 ):
     """Evaluate baseline PGN games in parallel across N x (Threads=1, Hash=64) Stockfish workers."""
     speed_games = _load_games_for_calibration(max_games_per_speed=max_games_per_speed)
@@ -568,6 +643,7 @@ def calibrate_from_pgns(
         workers=workers,
         chunk_size=20,
         progress_callback=pbar.update,
+        eval_cache_path=eval_cache_path,
     )
     pbar.close()
     dt = time.perf_counter() - t0
@@ -628,11 +704,125 @@ def calibrate_from_pgns(
     )
 
 
+def top_up_starved_cells(
+    *,
+    min_moves: int = 3000,
+    workers: int = DEFAULT_WORKERS,
+    node_limit: int = NODE_LIMIT,
+    multipv: int = MULTIPV,
+    eval_cache_path: str | Path | None = None,
+) -> None:
+    """Top up (speed, elo_bracket) cells below min_moves by pooling new supplement moves with existing stats."""
+    if not os.path.exists(OUT_JSON):
+        raise FileNotFoundError(f"{OUT_JSON} not found. Run 00_build_baseline.py --force first.")
+
+    with open(OUT_JSON, "r", encoding="utf-8") as f:
+        payload = json.load(f)
+
+    if int(payload.get("multipv", 2)) != int(multipv):
+        raise ValueError(
+            f"Existing baseline uses MultiPV={payload.get('multipv', 2)} != requested MultiPV={multipv}. "
+            "Run with --force for a clean rebuild."
+        )
+
+    ctrl = payload.get("benchmarks", {}).get("control_0", {})
+    starved = []
+    missing_blunder = []
+    for sp in ("blitz", "rapid"):
+        for br in ELO_BRACKETS:
+            cell = ctrl.get(sp, {}).get(br, {})
+            n_cur = int(cell.get("sample_moves", 0))
+            if n_cur < min_moves:
+                starved.append((sp, br, n_cur))
+            if cell and "blunder_rate_mean" not in cell:
+                missing_blunder.append((sp, br))
+
+    if missing_blunder:
+        print(
+            f"[!] Note: {len(missing_blunder)} existing bracket(s) in {OUT_JSON} lack blunder_rate_mean "
+            "(raw move rows are not stored in baseline_stats.json). Run --force for a clean rebuild if you want "
+            "all brackets populated with exact blunder_rate_mean/std."
+        )
+
+    if not starved:
+        print(f"[*] All (speed, elo_bracket) cells already have >= {min_moves:,} scorable moves. Nothing to top up.")
+        return
+
+    print(f"[*] Starved cells (< {min_moves:,} moves): {starved}")
+    # Ensure low-Elo and high-Elo supplement PGNs exist for starved brackets
+    if any(br in ("under_1200", "1200_1499") for _, br, _ in starved):
+        download_low_elo_supplement(target_per_speed=max(TARGET_LOW_ELO_PER_SPEED, 600), force=False)
+    if any(br == "2400_plus" for _, br, _ in starved):
+        download_high_elo_supplement(target_per_speed=TARGET_HIGH_ELO_PER_SPEED, force=False)
+
+    speed_games = _load_games_for_calibration(max_games_per_speed=None)
+    # Filter to games that contain at least one starved bracket player
+    starved_by_speed: dict[str, set[str]] = {"blitz": set(), "rapid": set()}
+    for sp, br, _ in starved:
+        starved_by_speed[sp].add(br)
+
+    targeted: dict[str, list[str]] = {"blitz": [], "rapid": []}
+    for sp, games in speed_games.items():
+        if not starved_by_speed[sp]:
+            continue
+        for g_text in games:
+            elos = [int(m[1]) for m in ELO_TAG_REGEX.findall(g_text)]
+            if any(get_elo_bracket(e) in starved_by_speed[sp] for e in elos):
+                targeted[sp].append(g_text)
+
+    total_new_games = sum(len(v) for v in targeted.values())
+    if total_new_games == 0:
+        print("[!] No local supplement PGNs matched the starved brackets. Run with --force to download fresh games.")
+        return
+
+    engine_path = resolve_stockfish_path()
+    print(f"[*] Evaluating {total_new_games:,} targeted games to pool into starved cells...")
+    pbar = tqdm(total=total_new_games, desc="Top-up games", unit="game")
+    rows = evaluate_baseline_games_parallel(
+        targeted,
+        engine_path,
+        min_elo=MIN_BASELINE_ELO,
+        node_limit=node_limit,
+        multipv=multipv,
+        opening_ply=OPENING_PLY_CUTOFF,
+        workers=workers,
+        chunk_size=20,
+        progress_callback=pbar.update,
+        eval_cache_path=eval_cache_path,
+    )
+    pbar.close()
+
+    df = pd.DataFrame(rows)
+    if df.empty:
+        print("[!] No scorable moves produced during top-up.")
+        return
+
+    for sp, br, old_n in starved:
+        grp = df[(df["speed"] == sp) & (df["elo_bracket"] == br)]
+        if grp.empty:
+            continue
+        new_summary = _summarize_group(grp, pacing_defaults=ctrl.get(sp, {}).get("global"))
+        if not new_summary:
+            continue
+        pooled = pool_cell_stats(ctrl.get(sp, {}).get(br, {}), new_summary)
+        ctrl.setdefault(sp, {})[br] = pooled
+        print(f"    {sp:5s} {br:12s}: {old_n:,} + {new_summary['sample_moves']:,} -> {pooled['sample_moves']:,} scorable moves")
+
+    for sp in ("blitz", "rapid"):
+        if sp in ctrl:
+            ctrl[sp]["global"] = recompute_global_from_brackets(ctrl[sp])
+
+    payload["total_games"] = int(payload.get("total_games", 0)) + total_new_games
+    with open(OUT_JSON, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+    print(f"[OK] Top-up pooled cleanly and recomputed weighted global -> {OUT_JSON}")
+
+
 # ==============================================================================
 # 4. MAIN
 # ==============================================================================
 
-def main():
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Build out-of-sample Lichess fair-play statistical baseline.")
     parser.add_argument("--force", action="store_true", help="Force redownload and recalibration.")
     parser.add_argument("--calibrate-only", action="store_true", help="Skip downloading main 5k PGNs; recalibrate from local PGNs.")
@@ -640,12 +830,28 @@ def main():
     parser.add_argument("--low-elo-target", type=int, default=TARGET_LOW_ELO_PER_SPEED, help="Supplementary <1500 games per speed.")
     parser.add_argument("--supplement-high-elo", action="store_true", help="Download supplementary >=2400 Elo games before calibrating.")
     parser.add_argument("--high-elo-target", type=int, default=TARGET_HIGH_ELO_PER_SPEED, help="Supplementary >=2400 games per speed.")
+    parser.add_argument("--top-up-min-moves", type=int, default=0, help="Pool targeted supplement moves into cells below N scorable moves and recompute global.")
     parser.add_argument("--max-games-per-speed", type=int, default=None, help="Optional cap on games evaluated per speed.")
+    parser.add_argument("--multipv", type=int, default=MULTIPV, help="Stockfish MultiPV setting for baseline calibration (default 2).")
+    parser.add_argument("--eval-cache", type=str, default=None, help="Optional local SQLite eval cache path.")
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="Number of parallel Stockfish worker processes.")
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv: list[str] | None = None):
+    args = build_arg_parser().parse_args(argv)
+
+    if args.top_up_min_moves > 0 and not args.force:
+        top_up_starved_cells(
+            min_moves=args.top_up_min_moves,
+            workers=args.workers,
+            multipv=args.multipv,
+            eval_cache_path=args.eval_cache,
+        )
+        return
 
     if os.path.exists(OUT_JSON) and not args.force and not args.calibrate_only:
-        print(f"[*] Existing baseline found at {OUT_JSON}. Skipping (use --force or --calibrate-only to rebuild).")
+        print(f"[*] Existing baseline found at {OUT_JSON}. Skipping (use --force, --calibrate-only, or --top-up-min-moves).")
         return
 
     if not args.calibrate_only:
@@ -661,6 +867,8 @@ def main():
     calibrate_from_pgns(
         max_games_per_speed=args.max_games_per_speed,
         workers=args.workers,
+        multipv=args.multipv,
+        eval_cache_path=args.eval_cache,
     )
 
 

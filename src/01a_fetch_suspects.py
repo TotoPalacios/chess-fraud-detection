@@ -1,3 +1,4 @@
+import argparse
 import os
 import sys
 import glob
@@ -12,7 +13,7 @@ if _SRC_DIR not in sys.path:
 
 from chess_fairplay.config import DATA_RAW_DIR, load_lichess_token
 from chess_fairplay.engine import get_elo_bracket
-from chess_fairplay.lichess_client import LichessClient, tqdm_spinner
+from chess_fairplay.lichess_client import API_BASE, LichessClient, tqdm_spinner
 
 RAW_DIR = str(DATA_RAW_DIR)
 os.makedirs(RAW_DIR, exist_ok=True)
@@ -29,6 +30,7 @@ TARGET_COUNTS = {
 }
 CONTROL_SPEED_TARGETS = {"blitz": 50, "rapid": 50}
 CONTROL_BRACKET_CAP = 18  # max controls per (speed, elo_bracket) cell to avoid single-bracket dominance
+HIGH_ELO_BRACKETS = frozenset({"2100_2399", "2400_plus"})
 
 
 # ------------------------------------------------------------------------------
@@ -317,8 +319,11 @@ def classify_players(profiles: list[dict], existing_suspects: set[str], existing
 
     selected_suspect_set = {u.lower() for u in buckets["suspect_0"]}
     control_speed_counts = {"blitz": 0, "rapid": 0}
+    control_high_elo_counts = {"blitz": 0, "rapid": 0}
     control_cell_counts: dict[tuple[str, str], int] = {}
     control_speed_map: dict[str, str] = {}
+
+    min_high_elo = max(0, int(globals().get("MIN_HIGH_ELO_PER_SPEED", 0)))
 
     for p in active_profiles:
         if len(buckets["control_0"]) >= need_controls:
@@ -340,30 +345,59 @@ def classify_players(profiles: list[dict], existing_suspects: set[str], existing
         # Evaluate eligibility per speed so control_0 matches cheater_1 across (speed, elo_bracket)
         speed_options = []
         for sp in ("rapid", "blitz"):
-            if control_speed_counts[sp] >= CONTROL_SPEED_TARGETS[sp]:
+            sp_target = CONTROL_SPEED_TARGETS[sp]
+            if control_speed_counts[sp] >= sp_target:
                 continue
             sp_perf = perfs.get(sp, {})
             sp_games = sp_perf.get("games", 0) or 0
             sp_elo = sp_perf.get("rating", 0) or 0
             sp_rd = sp_perf.get("rd", 999) or 999
             sp_prov = bool(sp_perf.get("prov", False))
-            if sp_games >= 15 and 1000 <= sp_elo <= 2600 and sp_rd < 100 and not sp_prov:
+            if sp_games >= 15 and 1000 <= sp_elo <= 2900 and sp_rd < 100 and not sp_prov:
                 bracket = get_elo_bracket(sp_elo)
+                is_high = bracket in HIGH_ELO_BRACKETS
+                # Reserve remaining slots for 2100_2399 / 2400_plus when min_high_elo_per_speed is set
+                rem_slots = sp_target - control_speed_counts[sp]
+                rem_high_needed = max(0, min_high_elo - control_high_elo_counts[sp])
+                if not is_high and rem_slots <= rem_high_needed:
+                    continue
                 if control_cell_counts.get((sp, bracket), 0) < CONTROL_BRACKET_CAP:
-                    speed_options.append((control_speed_counts[sp], control_cell_counts.get((sp, bracket), 0), sp, bracket))
+                    priority = (0 if (is_high and rem_high_needed > 0) else 1, control_speed_counts[sp], control_cell_counts.get((sp, bracket), 0))
+                    speed_options.append((priority, sp, bracket, is_high))
 
         if not speed_options:
             continue
 
         speed_options.sort()
-        _, _, chosen_sp, chosen_bracket = speed_options[0]
+        _, chosen_sp, chosen_bracket, chosen_high = speed_options[0]
         buckets["control_0"].append(uname)
         control_speed_counts[chosen_sp] += 1
+        if chosen_high:
+            control_high_elo_counts[chosen_sp] += 1
         control_cell_counts[(chosen_sp, chosen_bracket)] = control_cell_counts.get((chosen_sp, chosen_bracket), 0) + 1
         control_speed_map[uname] = chosen_sp
 
     buckets["_control_speed_map"] = control_speed_map
     return buckets
+
+
+def fetch_high_elo_leaderboard_users() -> list[str]:
+    """Fetch top-200 Blitz and Rapid leaderboard usernames to ensure 2100+/2400+ control coverage."""
+    users = []
+    seen = set()
+    for sp in ("blitz", "rapid"):
+        resp = CLIENT.get(f"{API_BASE}/player/top/200/{sp}", headers={"Accept": "application/json"})
+        if resp is None or resp.status_code != 200:
+            continue
+        try:
+            for item in resp.json().get("users", []):
+                uname = item.get("username")
+                if uname and uname.lower() not in seen:
+                    seen.add(uname.lower())
+                    users.append(uname)
+        except (ValueError, AttributeError):
+            continue
+    return users
 
 
 # ------------------------------------------------------------------------------
@@ -386,7 +420,34 @@ def download_user_pgns(username: str, label_prefix: str, perf_type: str = "blitz
     return False
 
 
-def main():
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Fetch matched Lichess control_0 and suspect_0 cohorts.")
+    parser.add_argument("--controls", type=int, default=100, help="Target total control_0 accounts (split 50/50 Blitz/Rapid).")
+    parser.add_argument("--suspects", type=int, default=80, help="Target total suspect_0 accounts.")
+    parser.add_argument("--min-high-elo-per-speed", type=int, default=0, help="Reserved minimum 2100_2399/2400_plus controls per speed.")
+    parser.add_argument("--bracket-cap", type=int, default=None, help="Max controls per (speed, elo_bracket) cell.")
+    parser.add_argument("--max-tournaments", type=int, default=60, help="Recent Blitz/Rapid tournaments to scan.")
+    parser.add_argument("--games-per-user", type=int, default=30, help="Max recent games to download per player.")
+    return parser
+
+
+def main(argv: list[str] | None = None):
+    global GAMES_PER_USER, CONTROL_BRACKET_CAP, MIN_HIGH_ELO_PER_SPEED
+    args = build_arg_parser().parse_args(argv)
+
+    TARGET_COUNTS["control_0"] = max(2, int(args.controls))
+    TARGET_COUNTS["suspect_0"] = max(0, int(args.suspects))
+    half = TARGET_COUNTS["control_0"] // 2
+    CONTROL_SPEED_TARGETS["blitz"] = half
+    CONTROL_SPEED_TARGETS["rapid"] = TARGET_COUNTS["control_0"] - half
+    GAMES_PER_USER = max(1, int(args.games_per_user))
+    MIN_HIGH_ELO_PER_SPEED = max(0, int(args.min_high_elo_per_speed))
+    CONTROL_BRACKET_CAP = (
+        max(1, int(args.bracket_cap))
+        if args.bracket_cap is not None
+        else max(18, (half // 3) + 2)
+    )
+
     print("[+] LICHESS_TOKEN loaded from .env/env." if LICHESS_TOKEN else "[!] Warning: LICHESS_TOKEN not set.")
 
     existing_suspects, existing_controls = get_existing_counts()
@@ -394,7 +455,13 @@ def main():
         print(f"[*] Already have {len(existing_suspects)} suspect_0 and {len(existing_controls)} control_0 on disk. Skipping.")
         return
 
-    usernames = get_recent_tournament_players(max_tournaments=60)
+    usernames = get_recent_tournament_players(max_tournaments=args.max_tournaments)
+    if MIN_HIGH_ELO_PER_SPEED > 0:
+        lb_users = fetch_high_elo_leaderboard_users()
+        seen_u = {u.lower() for u in usernames}
+        usernames.extend(u for u in lb_users if u.lower() not in seen_u)
+        print(f"[+] Added {len(lb_users)} leaderboard candidates for 2100+/2400+ control targeting.")
+
     profiles = fetch_users_batch(usernames)
     buckets = classify_players(profiles, existing_suspects, existing_controls)
     control_speed_map = buckets.pop("_control_speed_map", {})
