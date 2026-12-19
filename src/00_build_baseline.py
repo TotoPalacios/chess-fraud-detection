@@ -6,6 +6,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from urllib.parse import quote
 import numpy as np
 import pandas as pd
 from tqdm import tqdm
@@ -54,6 +55,10 @@ LOW_ELO_PGN_FILES = {
     "blitz": os.path.join(REF_DIR, "baseline_blitz_low_elo.pgn"),
     "rapid": os.path.join(REF_DIR, "baseline_rapid_low_elo.pgn"),
 }
+MID_HIGH_ELO_PGN_FILES = {
+    "blitz": os.path.join(REF_DIR, "baseline_blitz_2100_2399.pgn"),
+    "rapid": os.path.join(REF_DIR, "baseline_rapid_2100_2399.pgn"),
+}
 HIGH_ELO_PGN_FILES = {
     "blitz": os.path.join(REF_DIR, "baseline_blitz_high_elo.pgn"),
     "rapid": os.path.join(REF_DIR, "baseline_rapid_high_elo.pgn"),
@@ -63,6 +68,7 @@ OUT_JSON = str(BASELINE_JSON)
 
 TARGET_PER_SPEED = 5000
 TARGET_LOW_ELO_PER_SPEED = 500
+TARGET_MID_HIGH_ELO_PER_SPEED = 250
 TARGET_HIGH_ELO_PER_SPEED = 250
 MIN_BASELINE_ELO = 800
 MAX_GAMES_PER_USER = 50
@@ -178,8 +184,9 @@ def download_user_games(
     if current_count >= target_count:
         return current_count
 
+    safe_user = quote(username.strip(), safe="")
     response = CLIENT.get(
-        f"{API_BASE}/games/user/{username}",
+        f"{API_BASE}/games/user/{safe_user}",
         params={
             "max": MAX_GAMES_PER_USER,
             "perfType": speed,
@@ -294,6 +301,68 @@ def download_low_elo_supplement(target_per_speed: int = TARGET_LOW_ELO_PER_SPEED
 
         pbar.close()
         print(f"[*] Low-Elo {speed.upper()} supplement: {count:,}/{target_per_speed:,} games.")
+
+
+def download_mid_high_elo_supplement(target_per_speed: int = TARGET_MID_HIGH_ELO_PER_SPEED, force: bool = False) -> None:
+    """Download supplementary 2100_2399 games so Rapid/Blitz 2100_2399 brackets clear 3,000+ scorable moves."""
+    need_any = force
+    for speed, path in MID_HIGH_ELO_PGN_FILES.items():
+        if force and os.path.exists(path):
+            os.remove(path)
+        c, _ = count_pgn_games(path)
+        if c < target_per_speed:
+            need_any = True
+    if not need_any:
+        print("[*] Supplementary 2100_2399 baseline PGNs already complete.")
+        return
+
+    data = CLIENT.fetch_tournaments()
+    all_tourneys = data.get("finished", []) + data.get("started", [])
+    for speed in ("blitz", "rapid"):
+        path = MID_HIGH_ELO_PGN_FILES[speed]
+        count, seen_ids = count_pgn_games(path)
+        if count >= target_per_speed:
+            continue
+        tids = [t["id"] for t in all_tourneys if (t.get("perf") or {}).get("key") == speed][:15]
+        cands = collect_candidate_users(tids, speed, min_elo=2100, max_elo=2399)
+        pbar = tqdm(total=target_per_speed, initial=count, desc=f"2100-2399 {speed:<5}", unit="games")
+        with open(path, "a", encoding="utf-8") as out_f:
+            for tid in tids:
+                if count >= target_per_speed:
+                    break
+                resp = CLIENT.get(
+                    f"{API_BASE}/tournament/{tid}/games",
+                    params={"clocks": "true", "evals": "false", "opening": "false"},
+                    headers={"Accept": "application/x-chess-pgn"},
+                    stream=True,
+                )
+                if resp is None or resp.status_code != 200:
+                    if resp is not None:
+                        resp.close()
+                    continue
+                try:
+                    for game_text in iter_pgn_games(resp):
+                        if count >= target_per_speed:
+                            break
+                        gid = validate_pgn_game(game_text, min_elo=2100, max_elo=2399)
+                        if gid is None or gid in seen_ids:
+                            continue
+                        seen_ids.add(gid)
+                        out_f.write(game_text)
+                        out_f.flush()
+                        count += 1
+                        pbar.update(1)
+                finally:
+                    resp.close()
+            for username in cands[:60]:
+                if count >= target_per_speed:
+                    break
+                count = download_user_games(
+                    username, speed, out_f, seen_ids, count, target_per_speed, pbar,
+                    min_elo=2100, max_elo=2399,
+                )
+        pbar.close()
+        print(f"[*] 2100_2399 {speed.upper()} supplement: {count:,}/{target_per_speed:,} games.")
 
 
 def download_high_elo_supplement(target_per_speed: int = TARGET_HIGH_ELO_PER_SPEED, force: bool = False) -> None:
@@ -582,12 +651,29 @@ def recompute_global_from_brackets(speed_dict: dict) -> dict:
     return agg
 
 
+def _extract_site_id(game_text: str) -> str:
+    """Extract normalized Lichess Site game ID (or tail) from raw PGN text."""
+    m = re.search(r'\[Site\s+"([^"]+)"\]', game_text)
+    if not m:
+        return ""
+    clean = m.group(1).strip().rstrip("/")
+    if not clean or clean in ("?", "Chess.com"):
+        return ""
+    if "lichess.org/" in clean.lower():
+        parts = [p for p in clean.split("/") if p]
+        if parts and parts[-1].lower() in ("white", "black") and len(parts) >= 2:
+            return parts[-2]
+        if parts:
+            return parts[-1]
+    return clean.split("/")[-1].split("?")[0]
+
+
 def _load_games_for_calibration(max_games_per_speed: int | None = None) -> dict[str, list[str]]:
-    """Read main, low-Elo, and high-Elo supplementary PGN files into per-speed game lists."""
+    """Read main, low-Elo, 2100_2399, and high-Elo supplementary PGN files into per-speed game lists."""
     speed_games: dict[str, list[str]] = {"blitz": [], "rapid": []}
     for speed in ("blitz", "rapid"):
         supp_games = []
-        for supp_map in (LOW_ELO_PGN_FILES, HIGH_ELO_PGN_FILES):
+        for supp_map in (LOW_ELO_PGN_FILES, MID_HIGH_ELO_PGN_FILES, HIGH_ELO_PGN_FILES):
             supp_path = supp_map[speed]
             if os.path.exists(supp_path):
                 with open(supp_path, "r", encoding="utf-8", errors="replace") as f:
@@ -624,6 +710,13 @@ def calibrate_from_pgns(
     total_games = sum(len(v) for v in speed_games.values())
     if total_games == 0:
         raise RuntimeError("No baseline PGN games found to calibrate.")
+
+    calibrated_ids = sorted({
+        gid
+        for games in speed_games.values()
+        for g_text in games
+        if (gid := _extract_site_id(g_text))
+    })
 
     engine_path = resolve_stockfish_path()
     print(
@@ -689,6 +782,7 @@ def calibrate_from_pgns(
         "opening_ply_cutoff": OPENING_PLY_CUTOFF,
         "min_elo": MIN_BASELINE_ELO,
         "total_games": total_games,
+        "calibrated_game_ids": calibrated_ids,
         "benchmarks": stats,
     }
 
@@ -704,6 +798,43 @@ def calibrate_from_pgns(
     )
 
 
+def select_uncalibrated_top_up_games(
+    speed_games: dict[str, list[str]],
+    starved: list[tuple[str, str, int]],
+    already_calibrated: set[str],
+) -> tuple[dict[str, list[str]], set[str]]:
+    """Filter local PGNs to games matching starved brackets that have NOT already been calibrated."""
+    starved_by_speed: dict[str, set[str]] = {"blitz": set(), "rapid": set()}
+    for sp, br, _ in starved:
+        starved_by_speed[sp].add(br)
+
+    targeted: dict[str, list[str]] = {"blitz": [], "rapid": []}
+    new_ids: set[str] = set()
+    for sp, games in speed_games.items():
+        if not starved_by_speed[sp]:
+            continue
+        for g_text in games:
+            gid = _extract_site_id(g_text)
+            if not gid or gid in already_calibrated or gid in new_ids:
+                continue
+            elos = [int(m[1]) for m in ELO_TAG_REGEX.findall(g_text)]
+            if any(get_elo_bracket(e) in starved_by_speed[sp] for e in elos):
+                targeted[sp].append(g_text)
+                new_ids.add(gid)
+    return targeted, new_ids
+
+
+def _collect_local_game_ids() -> set[str]:
+    """Gather Site IDs from all existing baseline PGN files to guard legacy JSONs against double-counting."""
+    ids: set[str] = set()
+    for file_map in (PGN_FILES, LOW_ELO_PGN_FILES, MID_HIGH_ELO_PGN_FILES, HIGH_ELO_PGN_FILES):
+        for p in file_map.values():
+            if os.path.exists(p):
+                _, seen = count_pgn_games(p)
+                ids.update(s.strip().rstrip("/") for s in seen if s)
+    return ids
+
+
 def top_up_starved_cells(
     *,
     min_moves: int = 3000,
@@ -712,7 +843,7 @@ def top_up_starved_cells(
     multipv: int = MULTIPV,
     eval_cache_path: str | Path | None = None,
 ) -> None:
-    """Top up (speed, elo_bracket) cells below min_moves by pooling new supplement moves with existing stats."""
+    """Top up (speed, elo_bracket) cells below min_moves using strictly uncalibrated games."""
     if not os.path.exists(OUT_JSON):
         raise FileNotFoundError(f"{OUT_JSON} not found. Run 00_build_baseline.py --force first.")
 
@@ -748,35 +879,36 @@ def top_up_starved_cells(
         print(f"[*] All (speed, elo_bracket) cells already have >= {min_moves:,} scorable moves. Nothing to top up.")
         return
 
+    # Exclude already-calibrated game IDs (for legacy JSONs without calibrated_game_ids, seed from local PGNs)
+    already_calibrated = set(payload.get("calibrated_game_ids", []))
+    if not already_calibrated:
+        already_calibrated = _collect_local_game_ids()
+        print(
+            f"[*] Legacy baseline_stats.json has no calibrated_game_ids; excluding {len(already_calibrated):,} "
+            "existing local PGN games so top-up never double-counts them."
+        )
+
     print(f"[*] Starved cells (< {min_moves:,} moves): {starved}")
-    # Ensure low-Elo and high-Elo supplement PGNs exist for starved brackets
     if any(br in ("under_1200", "1200_1499") for _, br, _ in starved):
-        download_low_elo_supplement(target_per_speed=max(TARGET_LOW_ELO_PER_SPEED, 600), force=False)
+        cur_low = max(count_pgn_games(p)[0] for p in LOW_ELO_PGN_FILES.values())
+        download_low_elo_supplement(target_per_speed=max(TARGET_LOW_ELO_PER_SPEED, cur_low + 250), force=False)
+    if any(br == "2100_2399" for _, br, _ in starved):
+        cur_mid = max(count_pgn_games(p)[0] for p in MID_HIGH_ELO_PGN_FILES.values())
+        download_mid_high_elo_supplement(target_per_speed=max(TARGET_MID_HIGH_ELO_PER_SPEED, cur_mid + 200), force=False)
     if any(br == "2400_plus" for _, br, _ in starved):
-        download_high_elo_supplement(target_per_speed=TARGET_HIGH_ELO_PER_SPEED, force=False)
+        cur_high = max(count_pgn_games(p)[0] for p in HIGH_ELO_PGN_FILES.values())
+        download_high_elo_supplement(target_per_speed=max(TARGET_HIGH_ELO_PER_SPEED, cur_high + 150), force=False)
 
     speed_games = _load_games_for_calibration(max_games_per_speed=None)
-    # Filter to games that contain at least one starved bracket player
-    starved_by_speed: dict[str, set[str]] = {"blitz": set(), "rapid": set()}
-    for sp, br, _ in starved:
-        starved_by_speed[sp].add(br)
-
-    targeted: dict[str, list[str]] = {"blitz": [], "rapid": []}
-    for sp, games in speed_games.items():
-        if not starved_by_speed[sp]:
-            continue
-        for g_text in games:
-            elos = [int(m[1]) for m in ELO_TAG_REGEX.findall(g_text)]
-            if any(get_elo_bracket(e) in starved_by_speed[sp] for e in elos):
-                targeted[sp].append(g_text)
+    targeted, new_ids = select_uncalibrated_top_up_games(speed_games, starved, already_calibrated)
 
     total_new_games = sum(len(v) for v in targeted.values())
     if total_new_games == 0:
-        print("[!] No local supplement PGNs matched the starved brackets. Run with --force to download fresh games.")
+        print("[!] No new uncalibrated games matched the starved brackets. Run with --force for a clean rebuild.")
         return
 
     engine_path = resolve_stockfish_path()
-    print(f"[*] Evaluating {total_new_games:,} targeted games to pool into starved cells...")
+    print(f"[*] Evaluating {total_new_games:,} NEW uncalibrated games to pool into starved cells...")
     pbar = tqdm(total=total_new_games, desc="Top-up games", unit="game")
     rows = evaluate_baseline_games_parallel(
         targeted,
@@ -813,9 +945,10 @@ def top_up_starved_cells(
             ctrl[sp]["global"] = recompute_global_from_brackets(ctrl[sp])
 
     payload["total_games"] = int(payload.get("total_games", 0)) + total_new_games
+    payload["calibrated_game_ids"] = sorted(already_calibrated | new_ids)
     with open(OUT_JSON, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2)
-    print(f"[OK] Top-up pooled cleanly and recomputed weighted global -> {OUT_JSON}")
+    print(f"[OK] Top-up pooled cleanly (zero double-counting) and recomputed weighted global -> {OUT_JSON}")
 
 
 # ==============================================================================
@@ -828,9 +961,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--calibrate-only", action="store_true", help="Skip downloading main 5k PGNs; recalibrate from local PGNs.")
     parser.add_argument("--supplement-low-elo", action="store_true", help="Download supplementary <1500 Elo games before calibrating.")
     parser.add_argument("--low-elo-target", type=int, default=TARGET_LOW_ELO_PER_SPEED, help="Supplementary <1500 games per speed.")
+    parser.add_argument("--supplement-mid-high-elo", action="store_true", help="Download supplementary 2100_2399 Elo games before calibrating.")
+    parser.add_argument("--mid-high-elo-target", type=int, default=TARGET_MID_HIGH_ELO_PER_SPEED, help="Supplementary 2100_2399 games per speed.")
     parser.add_argument("--supplement-high-elo", action="store_true", help="Download supplementary >=2400 Elo games before calibrating.")
     parser.add_argument("--high-elo-target", type=int, default=TARGET_HIGH_ELO_PER_SPEED, help="Supplementary >=2400 games per speed.")
-    parser.add_argument("--top-up-min-moves", type=int, default=0, help="Pool targeted supplement moves into cells below N scorable moves and recompute global.")
+    parser.add_argument("--top-up-min-moves", type=int, default=0, help="Pool NEW uncalibrated supplement moves into cells below N scorable moves and recompute global.")
     parser.add_argument("--max-games-per-speed", type=int, default=None, help="Optional cap on games evaluated per speed.")
     parser.add_argument("--multipv", type=int, default=MULTIPV, help="Stockfish MultiPV setting for baseline calibration (default 2).")
     parser.add_argument("--eval-cache", type=str, default=None, help="Optional local SQLite eval cache path.")
@@ -860,6 +995,9 @@ def main(argv: list[str] | None = None):
 
     if args.supplement_low_elo or args.force:
         download_low_elo_supplement(target_per_speed=args.low_elo_target, force=args.force)
+
+    if args.supplement_mid_high_elo or args.force:
+        download_mid_high_elo_supplement(target_per_speed=args.mid_high_elo_target, force=args.force)
 
     if args.supplement_high_elo or args.force:
         download_high_elo_supplement(target_per_speed=args.high_elo_target, force=args.force)

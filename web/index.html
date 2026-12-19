@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FairPlay Studio | Chess Ban Audit &amp; Engine Match Timeline</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect x="2.5" y="2.5" width="23" height="23" rx="6" stroke="currentColor" stroke-width="1.75"/>
+          <rect x="7.5" y="7.5" width="6.5" height="6.5" rx="1" fill="currentColor" fill-opacity="0.24"/>
+          <rect x="14" y="14" width="6.5" height="6.5" rx="1" fill="currentColor"/>
+          <path d="M9.5 19.5V16.8M12 19.5V15.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+          <circle cx="17.2" cy="10.7" r="2.2" stroke="currentColor" stroke-width="1.75"/>
+        </svg>
+        <span class="brand-name">FairPlay Studio</span>
+      </div>
+
+      <nav class="nav-tabs" role="tablist" aria-label="Workspace views">
+        <button type="button" class="nav-tab" role="tab" id="tab-audit" aria-selected="true" aria-controls="view-audit" data-view="audit">Opponent Audit</button>
+        <button type="button" class="nav-tab" role="tab" id="tab-analyzer" aria-selected="false" aria-controls="view-analyzer" data-view="analyzer">Game Analyzer</button>
+        <button type="button" class="nav-tab" role="tab" id="tab-showcase" aria-selected="false" aria-controls="view-showcase" data-view="showcase">Showcase</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <span class="mode-badge" id="runtimeBadge">Zero-Stockfish Ready</span>
+        <button type="button" class="icon-btn" id="themeToggle" aria-label="Toggle dark and light theme" title="Toggle theme">
+          <svg id="themeIcon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- VIEW 1: OPPONENT BAN AUDIT -->
+    <section class="view-panel active" id="view-audit" role="tabpanel" aria-labelledby="tab-audit">
+      <div class="page-header">
+        <div>
+          <h1>Have you played against a cheater?</h1>
+          <p>Scan your recent Chess.com or Lichess games for closed opponents, separate fair-play bans from other closures, and measure rating points lost against your usual score.</p>
+        </div>
+        <button type="button" class="btn" id="loadSampleAuditBtn">Try Sample Audit</button>
+      </div>
+
+      <div class="caveat-strip" role="note">
+        <span><strong>Important caveat:</strong> A later account ban does not prove cheating in your specific game. Platforms ban accounts across many games and sometimes for non-engine Terms of Service violations.</span>
+      </div>
+
+      <div class="panel">
+        <form id="auditForm" autocomplete="off">
+          <div class="audit-form-row">
+            <div class="segmented" role="group" aria-label="Platform">
+              <button type="button" class="seg-btn" data-platform="chesscom" aria-pressed="true">Chess.com</button>
+              <button type="button" class="seg-btn" data-platform="lichess" aria-pressed="false">Lichess</button>
+            </div>
+            <input type="text" id="auditUsername" class="input audit-username" placeholder="Enter Chess.com or Lichess username" aria-label="Player username" required>
+            <button type="submit" class="btn btn-primary" id="startScanBtn">Scan Games</button>
+          </div>
+
+          <button type="button" class="advanced-toggle" id="advancedToggle" aria-expanded="false" aria-controls="advancedDrawer">
+            <span id="advancedCaret">+</span> Advanced filters, time controls &amp; cache
+          </button>
+
+          <div class="advanced-drawer" id="advancedDrawer">
+            <div>
+              <span class="field-label">Period</span>
+              <div class="pill-group" role="group" aria-label="Scan period" id="periodGroup">
+                <button type="button" class="filter-pill" data-period="6m" aria-pressed="false">6 months</button>
+                <button type="button" class="filter-pill" data-period="12m" aria-pressed="true">12 months</button>
+                <button type="button" class="filter-pill" data-period="3y" aria-pressed="false">3 years</button>
+                <button type="button" class="filter-pill" data-period="all" aria-pressed="false">All time</button>
+              </div>
+            </div>
+
+            <div>
+              <span class="field-label">Time Controls</span>
+              <div class="pill-group" role="group" aria-label="Time controls" id="tcGroup">
+                <button type="button" class="filter-pill" data-tc="ultrabullet" aria-pressed="true">UltraBullet</button>
+                <button type="button" class="filter-pill" data-tc="bullet" aria-pressed="true">Bullet</button>
+                <button type="button" class="filter-pill" data-tc="blitz" aria-pressed="true">Blitz</button>
+                <button type="button" class="filter-pill" data-tc="rapid" aria-pressed="true">Rapid</button>
+                <button type="button" class="filter-pill" data-tc="classical" aria-pressed="true">Classical</button>
+                <button type="button" class="filter-pill" data-tc="daily" aria-pressed="true">Daily</button>
+              </div>
+            </div>
+
+            <div>
+              <label class="field-label" for="contactInput">Chess.com Contact String (optional)</label>
+              <input type="text" id="contactInput" class="input" style="width:100%;" placeholder="FairPlayStudio/1.0 (https://github.com/your-handle)">
+              <div style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <span style="font-size:0.78rem;color:var(--text-muted);" id="cacheStats">Cache ready</span>
+                <button type="button" class="btn btn-sm btn-ghost" id="clearCacheBtn">Clear cache</button>
+              </div>
+            </div>
+          </div>
+        </form>
+
+        <div class="progress-box" id="scanProgress" aria-live="polite">
+          <div class="progress-top">
+            <span id="progressLabel">Preparing scan...</span>
+            <span class="mono" id="progressMeta">0 / 0</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="progressFill"></div>
+          </div>
+          <div class="progress-controls">
+            <button type="button" class="btn btn-sm" id="pauseScanBtn">Pause</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="stopScanBtn">Stop</button>
+          </div>
+        </div>
+        <div class="status-msg" id="auditStatus" aria-live="polite"></div>
+      </div>
+
+      <div id="auditResultsWrap" style="display:none;">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">Games vs. Closed</div>
+            <div class="kpi-value" id="kpiBannedGames">0</div>
+            <div class="kpi-sub" id="kpiBannedSub">0 unique opponents</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Fair-Play vs. Other</div>
+            <div class="kpi-value danger" id="kpiFairPlaySplit">0 / 0</div>
+            <div class="kpi-sub">Fair-play bans / abuse or generic</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Rating Points Lost</div>
+            <div class="kpi-value warn" id="kpiRatingLost">0</div>
+            <div class="kpi-sub" id="kpiNetDelta">Net delta: 0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Score vs. Closed</div>
+            <div class="kpi-value accent" id="kpiBannedScore">-</div>
+            <div class="kpi-sub" id="kpiUsualScore">Usual score: -</div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Performance Comparison &amp; Account Signals</h2>
+              <p class="panel-sub" id="auditSubjectLabel">Zero-Stockfish summary derived from scanned game history</p>
+            </div>
+          </div>
+          <div class="wdl-legend">
+            <span class="legend-item"><span class="legend-swatch" style="background:var(--accent);"></span>Wins</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:var(--neutral-bar);"></span>Draws</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:var(--danger);"></span>Losses</span>
+          </div>
+          <div class="wdl-rows" id="wdlBars"></div>
+          <div class="signals-strip" id="behavioralSignalsStrip"></div>
+        </div>
+
+        <div class="panel">
+          <div class="table-toolbar">
+            <div class="table-toolbar-left">
+              <div class="pill-group" role="group" aria-label="Closure reason filter" id="closureFilterGroup">
+                <button type="button" class="filter-pill" data-closure="all" aria-pressed="true">All Closed</button>
+                <button type="button" class="filter-pill" data-closure="fair_play" aria-pressed="false">Fair-Play Only</button>
+                <button type="button" class="filter-pill" data-closure="abuse_or_tos" aria-pressed="false">Abuse / Generic</button>
+              </div>
+              <label class="switch-label">
+                <input type="checkbox" id="lossesOnlyToggle">
+                Losses only
+              </label>
+            </div>
+            <div class="table-toolbar-right">
+              <input type="search" id="opponentSearch" class="input" style="padding:5px 10px;font-size:0.84rem;width:190px;" placeholder="Filter opponent...">
+              <button type="button" class="btn btn-sm" id="exportCsvBtn">Export CSV</button>
+            </div>
+          </div>
+
+          <p class="mobile-scroll-hint">Swipe table horizontally for closure, result, and Analyze game action.</p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Opponent</th>
+                  <th>Speed</th>
+                  <th>Closure</th>
+                  <th>Result</th>
+                  <th>Ratings</th>
+                  <th>Delta</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="auditTableBody"></tbody>
+            </table>
+          </div>
+          <div id="auditEmptyFiltered" class="empty-state" style="display:none;">
+            <p>No closed-opponent games match the active filters.</p>
+          </div>
+        </div>
+      </div>
+
+      <div id="auditInitialEmpty" class="panel empty-state">
+        <h3>Ready to scan live games</h3>
+        <p>Enter a Chess.com or Lichess handle above to check opponents directly from your browser with pause/resume streaming and local caching, or open the precomputed sample audit in one click.</p>
+        <button type="button" class="btn btn-primary" id="emptySampleBtn">Load Sample Audit</button>
+      </div>
+    </section>
+
+    <!-- VIEW 2: GAME ANALYZER -->
+    <section class="view-panel" id="view-analyzer" role="tabpanel" aria-labelledby="tab-analyzer">
+      <div class="page-header">
+        <div>
+          <h1>Game Analyzer</h1>
+          <p>Inspect any PGN with an interactive Engine Match Timeline colored by human move rarity at the player's rating band, never painting every top move red.</p>
+        </div>
+      </div>
+
+      <div class="caveat-strip" role="note">
+        <span><strong>Single-game warning:</strong> One game cannot establish cheating. Strong tactical intuition, opening preparation, or lucky sequences routinely score high in isolation. Review 15+ games before drawing conclusions.</span>
+      </div>
+
+      <div class="panel">
+        <div class="analyzer-input-tabs">
+          <div class="segmented" role="group" aria-label="Game input mode">
+            <button type="button" class="seg-btn" data-input-tab="paste" aria-pressed="true">Paste PGN</button>
+            <button type="button" class="seg-btn" data-input-tab="upload" aria-pressed="false">Upload .pgn</button>
+            <button type="button" class="seg-btn" data-input-tab="url" aria-pressed="false">Game URL</button>
+          </div>
+
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span style="font-size:0.8rem;color:var(--text-muted);">Perspective</span>
+            <div class="segmented" role="group" aria-label="Perspective">
+              <button type="button" class="seg-btn" data-side="white" aria-pressed="true">White</button>
+              <button type="button" class="seg-btn" data-side="black" aria-pressed="false">Black</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="inputPanePaste">
+          <textarea id="pgnInput" class="textarea" placeholder='[Event "Rated Blitz game"]&#10;[White "PlayerA"]&#10;[Black "PlayerB"]&#10;[WhiteElo "1820"]&#10;[BlackElo "1815"]&#10;[TimeControl "180+2"]&#10;&#10;1. e4 {[%clk 0:03:00]} e5 {[%clk 0:03:00]} ...'></textarea>
+        </div>
+        <div id="inputPaneUpload" style="display:none;padding:18px;border:1px dashed var(--border-strong);border-radius:var(--radius-sm);text-align:center;">
+          <input type="file" id="pgnFileInput" accept=".pgn,text/plain">
+          <p class="status-msg" style="margin-top:8px;">Choose a single-game .pgn file (processed locally in browser unless local Stockfish server is running).</p>
+        </div>
+        <div id="inputPaneUrl" style="display:none;">
+          <input type="url" id="gameUrlInput" class="input" style="width:100%;" placeholder="https://lichess.org/AbCdEfGh (Chess.com URLs fall back to PGN paste due to browser CORS)">
+        </div>
+
+        <div class="analyzer-actions">
+          <span class="status-msg" id="analyzerStatus" style="margin:0;"></span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-ghost" id="loadDemoGameBtn">Load Showcase Example</button>
+            <button type="button" class="btn btn-primary" id="analyzeGameBtn">Analyze Game</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="analyzerResults" style="display:none;">
+        <div class="panel">
+          <div class="analyzer-hero">
+            <div class="score-ring-wrap">
+              <svg id="scoreRingSvg" width="132" height="132" viewBox="0 0 132 132" role="img" aria-label="Suspicion score gauge"></svg>
+              <span class="badge badge-neutral" id="suspicionTierBadge">Preview Only</span>
+            </div>
+            <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+                <div>
+                  <h2 class="panel-title" id="gameMatchupTitle" style="font-size:1.35rem;">White vs Black</h2>
+                  <p class="panel-sub" id="gameModeSubtitle">Zero-Stockfish PGN preview</p>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <a class="btn btn-sm btn-ghost" id="openGameLink" target="_blank" rel="noopener noreferrer" style="display:none;">Open Game</a>
+                  <a class="btn btn-sm" id="reportPlayerLink" target="_blank" rel="noopener noreferrer">Report on Platform</a>
+                </div>
+              </div>
+              <div class="analyzer-meta-grid" id="analyzerMetaGrid"></div>
+              <div id="analyzerWarnings" style="margin-top:12px;display:grid;gap:6px;"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Engine Match Timeline</h2>
+              <p class="panel-sub">Bar height reflects engine closeness (0-100). Color reflects human move rarity at this rating band. Click any bar to inspect.</p>
+            </div>
+            <div class="timeline-legend">
+              <span class="legend-item"><span class="legend-swatch" style="background:var(--accent);"></span>Common</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:var(--warn);"></span>Plausible</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:var(--danger);"></span>Uncommon</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:var(--neutral-bar);"></span>Not scored</span>
+            </div>
+          </div>
+
+          <p class="mobile-scroll-hint">Swipe chart horizontally to inspect later moves.</p>
+          <div class="timeline-scroll">
+            <svg class="timeline-svg" id="timelineSvg" viewBox="0 0 880 220" role="img" aria-label="Engine match timeline bar chart"></svg>
+          </div>
+          <div class="move-inspector" id="moveInspector"></div>
+        </div>
+
+        <div class="panel" id="evalSplitsPanel" style="display:none;">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Accuracy by Evaluation State</h2>
+              <p class="panel-sub" id="evalSplitsNote">Opening ply cutoff and forced mate-in-1/2 moves excluded</p>
+            </div>
+          </div>
+          <div class="split-grid" id="evalSplitsGrid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: FORENSIC SHOWCASE GALLERY -->
+    <section class="view-panel" id="view-showcase" role="tabpanel" aria-labelledby="tab-showcase">
+      <div class="page-header">
+        <div>
+          <h1>Forensic Showcase Gallery</h1>
+          <p>Explore three precomputed game profiles and the current live repository benchmark (n=80 matched cohort) with zero installation or Stockfish required.</p>
+        </div>
+      </div>
+
+      <div class="showcase-grid" id="showcaseCards"></div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Live Repository Benchmarks (n=80 Balanced Cohort)</h2>
+            <p class="panel-sub">Synced from data/processed/classifier_eval.json (40 cheater_1 / 40 control_0, 3,460 baseline games, 40k nodes MultiPV=2). Not real-world Lichess prevalence.</p>
+          </div>
+        </div>
+
+        <p class="mobile-scroll-hint">Swipe table horizontally for recall, Brier, and speed-specific ROC metrics.</p>
+        <div class="table-wrap" style="margin-bottom:20px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Model / Scorer</th>
+                <th>Overall ROC-AUC</th>
+                <th>PR-AUC</th>
+                <th>Recall@1%FPR</th>
+                <th>Recall@5%FPR</th>
+                <th>Brier</th>
+                <th>Blitz ROC</th>
+                <th>Rapid ROC</th>
+              </tr>
+            </thead>
+            <tbody id="benchmarkTableBody"></tbody>
+          </table>
+        </div>
+
+        <div class="weights-head">
+          <h3 class="field-label" style="margin:0;">Standardized Logistic Regression Weights</h3>
+          <div class="weights-legend">
+            <span class="legend-item"><span class="legend-swatch" style="background:var(--accent);"></span>Lowers prob</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:var(--danger);"></span>Raises prob</span>
+          </div>
+        </div>
+        <div class="weights-grid" id="lrWeightsChart"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>FairPlay Studio: statistical screening signals, never standalone accusations.</span>
+    <span>Zero-Stockfish client mode ready for GitHub Pages. Run <code class="mono">python src/web_server.py</code> for local Stockfish auto-hook.</span>
+  </footer>
+
+  <script src="showcase_data.js"></script>
+  <script src="chess_audit.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

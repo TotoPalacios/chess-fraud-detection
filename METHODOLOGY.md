@@ -68,16 +68,17 @@ The project is split into three workflows:
 
 ### 2.1 Out-of-Sample Population Baseline (`00_build_baseline.py`)
 
-To prevent in-sample data leakage when scoring `control_0` accounts, population benchmarks are calibrated out-of-sample across Blitz and Rapid games (current persisted `schema_version = 2` baseline calibrated on **10,000 games** - 5,000 Blitz and 5,000 Rapid including `<1500` Elo supplement games - yielding **76,538 scorable moves** out of **164,415 total moves**).
+To prevent in-sample data leakage when scoring `control_0` accounts, population benchmarks are calibrated out-of-sample across Blitz and Rapid games (current persisted baseline at `data/reference/baseline_stats.json` calibrated on **3,460 games**; 4 cells remain under 3,000 scorable moves: Blitz `under_1200` `1,481`, Rapid `under_1200` `1,393`, Rapid `1200_1499` `2,279`, Rapid `2100_2399` `2,287`).
 
-* **Collection & low-Elo supplement:**
-  * Streams rated games from finished/started Lichess tournaments and active players down to `MIN_BASELINE_ELO = 800`, with `--supplement-low-elo` specifically populating `<1500` Elo brackets from capped rating-pool tournaments so lower-rated players are never scored against an extrapolated 1500+ benchmark.
-  * Supports `--calibrate-only`, `--max-games-per-speed`, `--workers`, and `--force` CLI flags.
-* **Game validation filters:** Every saved game must contain `[%clk ...]` annotations, have both players rated $`\ge 800`$ (`MIN_BASELINE_ELO`), and exclude titled accounts in `{"BOT", "GM", "IM", "WGM"}`.
-* **Persisted benchmark statistics (`baseline_stats.json`, `schema_version = 2`):** Computed per `(speed, elo_bracket)` and per `(speed, global)`:
-  * **Scorable accuracy stats** (`is_scorable == 1`): `sample_moves`, `wp_loss_mean`, `wp_loss_std`, `capped_wp_loss_mean`, `capped_wp_loss_std` (`WP_LOSS_CAP = 50.0`), `cp_loss_mean`, `cp_loss_std`, `capped_cp_loss_mean`, `capped_cp_loss_std` (`CP_LOSS_CAP = 150.0`), `top1_mean`, `top1_std`.
+* **Collection & supplements:**
+  * Streams rated games from finished/started Lichess tournaments and active players down to `MIN_BASELINE_ELO = 800`, with `--supplement-low-elo` (`<1500`), `--supplement-mid-high-elo` (`2100_2399`), and `--supplement-high-elo` (`2400_plus`), plus `--top-up-min-moves` which skips already-scored games using `calibrated_game_ids`.
+  * Supports `--calibrate-only`, `--max-games-per-speed`, `--multipv`, `--eval-cache`, `--workers`, and `--force` CLI flags.
+* **Game validation filters:** Every saved game must contain `[%clk ...]` annotations, have both players rated $`\ge 800`$ (`MIN_BASELINE_ELO`), and exclude only `BOT` accounts (`EXCLUDED_TITLES = {"BOT"}`).
+* **Persisted benchmark statistics (`baseline_stats.json`):** Computed per `(speed, elo_bracket)` and per `(speed, global)`:
+  * **Scorable accuracy stats** (`is_scorable == 1`): `sample_moves`, `wp_loss_mean`, `wp_loss_std`, `capped_wp_loss_mean`, `capped_wp_loss_std` (`WP_LOSS_CAP = 50.0`), `cp_loss_mean`, `cp_loss_std`, `capped_cp_loss_mean`, `capped_cp_loss_std` (`CP_LOSS_CAP = 150.0`), `top1_mean`, `top1_std`, `blunder_rate_mean`, `blunder_rate_std` (populated on rebuild; legacy fallback `0.12` / `0.325`).
   * **Dedicated critical-position stats** (`is_critical == 1`): `critical_sample_moves`, `critical_top1_mean`, `critical_top1_std`.
   * **Robust player-level pacing stats** (players with $`\ge 20`$ moves, excluding `< 30s` time scrambles): `winsor_time_cv_mean` / `winsor_time_cv_std` (aliased as `time_cv_mean` / `time_cv_std`, std floored at `0.12`), `time_iqr_ratio_mean` / `std` (floored at `0.15`), `fast_recapture_mean` / `std` (floored at `0.10`), and `complexity_time_corr_mean` / `std` (floored at `0.10`), alongside raw `move_time_mean` / `std`.
+  * **Top-up tracking:** `calibrated_game_ids` lists already-evaluated games so `--top-up-min-moves` never double-counts.
 
 Elo brackets are defined identically across `chess_fairplay.engine` and `chess_fairplay.scoring`:
 
@@ -93,7 +94,7 @@ Elo brackets are defined identically across `chess_fairplay.engine` and `chess_f
 
 ### 2.2 Suspect & Control Selection (`01a_fetch_suspects.py`)
 
-Scans up to 60 recent Blitz/Rapid Arena tournaments (`nb=300` results each), batch-fetches profiles in chunks of 300 via `LichessClient`, and filters out disabled or `tosViolation` accounts. Targets `80` suspects and `100` controls, downloading up to `GAMES_PER_USER = 30` recent Blitz/Rapid games per selected account.
+Scans recent Blitz/Rapid Arena tournaments, batch-fetches profiles in chunks of 300 via `LichessClient` (failing immediately on non-429 4xx responses and URL-encoding usernames), and seeds `speed_counts`, `high_elo_counts`, and `cell_counts` from existing on-disk `control_0_*.pgn` files before fetching.
 
 * **`suspect_0` heuristic scoring (`SUSPECT_SCORE_THRESHOLD = 3`):**
   * **Profile snapshot points:** `age_days <= 180` (+1), `best_prov or best_rd >= 110` (+1), `0 < best_games <= 50` (+1), and at most `+1` contextual point for `best_elo >= 2000`.
@@ -103,20 +104,21 @@ Scans up to 60 recent Blitz/Rapid Arena tournaments (`nb=300` results each), bat
 
 ### 2.3 Confirmed Reference Cheaters (`01b_fetch_cheaters.py`)
 
-Uses a snowball BFS crawler (`TARGET_CHEATERS = 50`, `MAX_SEED_USERS = 40`, `GAMES_PER_USER = 30`):
-1. Seeds from existing `data/raw/*.pgn` filenames and `[White]` / `[Black]` headers (prioritizing `cheater_1_`, then `suspect_0_`, then `control_0_`).
-2. Fetches opponents from up to 100 recent Blitz/Rapid games per seed (lightweight NDJSON without moves/clocks).
-3. Batch-checks opponents in chunks of 300 via `/api/users` for `tosViolation == True` and `not disabled` (case-insensitive deduplication). Newly discovered cheaters are prepended to the queue (`appendleft`) to cluster around similar rating pools.
+Uses a snowball BFS crawler (`while len(crawled) < MAX_SEED_USERS and queue and len(cheaters) < TARGET_CHEATERS:`):
+1. Seeds from existing `data/raw/*.pgn` filenames and headers (prioritizing `cheater_1_`, then `suspect_0_`, then `control_0_`) and interleaves Blitz/Rapid top-200 leaderboard seeds when targeting `2100+` accounts.
+2. Seeds matched `(speed, elo_bracket)` quotas from existing `cheater_1_*.pgn` files on disk.
+3. Fetches opponents from recent Blitz/Rapid games (lightweight NDJSON without moves/clocks).
+4. Batch-checks opponents in chunks of 300 via `/api/users` for `tosViolation == True` (including disabled closed accounts, case-insensitive deduplication). Newly discovered cheaters are prepended to the queue (`appendleft`).
 
 ---
 
 ## 3. Engine Evaluation & Feature Engineering
 
-Engine evaluation is centralized in `src/chess_fairplay/engine.py` and shared across `00_build_baseline.py`, `02_extract_features.py` (`MAX_GAMES_PER_FILE = 15`), and `check_player.py`.
+Engine evaluation is centralized in `src/chess_fairplay/engine.py` and shared across `00_build_baseline.py`, `02_extract_features.py` (`MAX_GAMES_PER_FILE = 30`), and `check_player.py`.
 
 ### 3.1 Parallel MultiPV=2 Stockfish Evaluation (`NODE_LIMIT = 40000`)
 
-All evaluation entrypoints run `ProcessPoolExecutor` worker batches with deterministic `Threads = 1`, `Hash = 64` MB, `NODE_LIMIT = 40,000`, and `MultiPV = 2` (opening and closing Stockfish explicitly via `try ... finally: engine.quit()` inside each worker batch so Windows process teardown never deadlocks).
+All evaluation entrypoints run bounded streaming `ProcessPoolExecutor` worker batches with deterministic `Threads = 1`, `Hash = 64` MB, `NODE_LIMIT = 40,000`, and `MultiPV = 2` (or optional `MultiPV = 3` gated strictly against matching `MultiPV = 3` baselines).
 
 * **Opening, decided, and forced-move filtering:**
   * **Opening exclusion:** `ply <= 16` (first 8 full moves) are skipped to reduce opening-book inflation.
@@ -124,8 +126,9 @@ All evaluation entrypoints run `ProcessPoolExecutor` worker batches with determi
   * **Forced/obvious moves:** Single legal moves (`legal_moves <= 1`) or `MultiPV=2` gap `best_cp - second_cp > 200` are flagged (`is_forced = 1`) and excluded from accuracy scoring (`is_scorable = 0`) while preserving move-time, recapture, and complexity-contrast context.
   * **Critical positions:** Defined as `is_scorable == 1` with `|best_cp| <= 150` and `multipv_gap_cp <= 120` (balanced, genuinely non-forced positions with multiple plausible candidate moves).
 * **Centipawn conversion (`score_to_cp`):** Explicitly maps `MateGiven` (`#+0`) to `+10000` and `Mate(-0)` to `-10000`, with mate in $`m`$ moves bounded to $`[-10000, 10000]`$. Terminal boards (`is_checkmate`, `is_stalemate`, `is_insufficient_material`) are resolved directly in `resolve_pending_move()` without incurring checkmate penalties.
-* **Pending-move single-pass optimization:** Scorable moves matching `pv[0]` are assigned `wp_loss = 0.0` and `cp_loss = 0` directly; non-scorable moves skip post-move Stockfish evaluation altogether; scorable non-Top-1 moves resolve on the immediate post-move board.
-* **Incremental caching (`02_extract_features.py`):** Loads existing v2 `moves_dataset.parquet` and skips already-extracted `(player, game_id)` pairs unless `--force` is passed.
+* **Pending-move single-pass & MultiPV #2 reuse:** Scorable moves matching `pv[0]` receive `wp_loss = 0.0` / `cp_loss = 0` directly; moves matching `pv[1]` reuse the MultiPV #2 score directly and skip the post-move search; non-scorable moves skip post-move evaluation.
+* **Transposition-safe SQLite eval cache:** Keyed by `(fen4, node_limit, multipv)` using the 4-field FEN when `halfmove_clock < 80` (falling back to full FEN near the 50-move rule and checking legacy full-FEN entries on lookup). Opens with `PRAGMA busy_timeout=30000`, WAL mode, and buffers writes per game in one short `executemany` transaction so workers never hold write locks during Stockfish search.
+* **Incremental caching (`02_extract_features.py`):** Loads existing `moves_dataset.parquet`, deduplicates on `["player", "game_id", "move_number"]`, and skips already-extracted `(player, game_id)` pairs unless `--force` is passed. Non-Lichess game IDs fall back to deterministic 12-char SHA-1 hashes (`pgn_<hash>`) to prevent collisions.
 
 <div align="center">
 
@@ -353,22 +356,22 @@ where $`Z^+ = \max(0, Z)`$. Risk tiers are unified identically across `03_risk_s
 
 ### 4.4 Player-Grouped Cross-Validated Calibrated Classifier (`fit_and_evaluate_classifier`)
 
-Alongside the heuristic score, `03_risk_scoring.py` fits and evaluates two regularized supervised classifiers on 16 engineered features (`z_accuracy_wp`, `z_accuracy_cp`, `z_top1_match`, `z_peak_wp`, `z_peak_top1`, `avg_wp_loss`, `peak3_wp_loss`, `top1_pct`, `critical_top1_excess`, `time_cv`, `time_iqr_ratio`, `fast_recapture_rate`, `complexity_time_corr`, `robotic_pacing_score`, `avg_move_time`, `is_rapid`):
+Alongside the heuristic score, `03_risk_scoring.py` fits and evaluates two regularized supervised classifiers on 6 speed- and Elo-normalized, low-collinearity features (`z_accuracy_wp`, `z_peak_wp`, `critical_top1_delta`, `z_time_cv`, `z_fast_recapture`, `z_complexity_corr`; `is_rapid` and raw `avg_move_time` were dropped to avoid speed confounds). Legacy DataFrames lacking `critical_top1_delta` fall back cleanly to `critical_top1_excess`.
 
 * **Cross-validation:** `StratifiedGroupKFold(n_splits=5, group=player)` ensures a player's Blitz and Rapid profiles never split across train and validation folds.
-* **Calibration:** Within each fold, raw model probabilities are calibrated via 1D Platt scaling (logistic regression on log-odds fit strictly on the training fold) to produce leak-free out-of-fold probabilities (`ml_cheating_prob` / `ml_risk_score`) for labeled profiles; unlabeled `suspect_0` profiles are scored by the full-data calibrated selected model.
-* **Benchmarks on current v2 dataset** (168 labeled profiles across 47 `cheater_1` and 99 `control_0` players; saved to `data/processed/classifier_eval.json`):
+* **Calibration:** Within each fold, raw model probabilities are calibrated via nested grouped `CalibratedClassifierCV(method="sigmoid")` using `StratifiedGroupKFold` on player IDs so players never split across inner calibration folds either.
+* **Model persistence:** The selected full-data calibrated model is saved via `joblib` to `data/processed/classifier.joblib` and loaded defensively (exception + schema check) by `check_player.py`.
+* **Benchmarks on current persisted `data/processed/classifier_eval.json`** (`n=80` matched labeled profiles: 40 `cheater_1` / 40 `control_0` across 37 cheater and 36 control players; note that this persisted file predates the switch from `critical_top1_excess` to signed `critical_top1_delta` and grouped inner CV, which take effect on the next desktop retrain):
 
-| Model / Scorer | OOF ROC-AUC | OOF PR-AUC | Brier Score |
-|---|---|---|---|
-| Heuristic Risk Score (`fraud_risk_score`) | `0.6436` | `0.6124` | `0.1849` |
-| Regularized Logistic Regression (Platt calibrated) | `0.8495` | `0.6533` | `0.1471` |
-| HistGradientBoosting (Platt calibrated, selected) | **`0.8827`** | **`0.7957`** | **`0.1363`** |
+| Model / Scorer | Overall ROC-AUC | PR-AUC | Recall@1%FPR | Recall@5%FPR | Brier | Blitz ROC / R@5% | Rapid ROC / R@5% |
+|---|---|---|---|---|---|---|---|
+| Heuristic Risk Score (`fraud_risk_score`) | `0.6922` | `0.7804` | `0.325` | `0.450` | `0.2732` | `0.7625` / `0.500` | `0.5987` / `0.450` |
+| **Logistic Regression (selected)** | **`0.6969`** | `0.7723` | `0.250` | **`0.475`** | **`0.2157`** | `0.7425` / `0.500` | `0.6725` / `0.450` |
+| HistGradientBoosting | `0.6681` | `0.7210` | `0.250` | `0.300` | `0.2270` | `0.6200` / `0.350` | `0.7050` / `0.400` |
 
-**Heuristic cohort tier breakdown (253 scored profiles across 230 raw PGNs / 86,527 moves, 38,204 scorable):**
-* `control_0` (118 profiles): **0.0%** `HIGH_RISK` (0/118), **0.8%** flagged `!= NORMAL` (1/118).
-* `cheater_1` (50 profiles): **18.0%** `HIGH_RISK` (9/50), **28.0%** flagged `!= NORMAL` (14/50), **72.0% FNR** (36/50).
-* `suspect_0` (85 profiles): **2.4%** `HIGH_RISK` (2/85), **4.7%** flagged `!= NORMAL` (4/85).
+**Standardized logistic weights (live `classifier_eval.json`):** `critical_top1_excess` `+1.2917`, `z_fast_recapture` `-0.6736`, `z_accuracy_wp` `+0.4616`, `z_time_cv` `+0.4339`, `z_peak_wp` `-0.2698`, `z_complexity_corr` `-0.0615`.
+
+**Additional selective-cheating signal (`blunder_avoidance_z`):** Compares observed blunder rate (`wp_loss > 15.0`) against the bracket baseline mean using `SE = max(exp_blunder_rate_std, 0.05) / sqrt(min(max(moves_analyzed, 1), 120))` (legacy baseline fallback: mean `0.12`, binomial per-move std `0.325`).
 
 ---
 
@@ -488,7 +491,7 @@ S_{\text{temp}} = \text{clip}\!\Big(\big[12(z_{\text{wp}}-1)^+ + 12(z_{\text{top
 
 | Variable | Meaning |
 | :--- | :--- |
-| $`S_{\text{temp}}`$ | Temporal behavioral shift anomaly score (0–100) |
+| $`S_{\text{temp}}`$ | Temporal behavioral shift anomaly score (0-100) |
 
 </div>
 
@@ -531,7 +534,7 @@ S_{\text{final}} = \text{clip}(S_{\text{eff}} + B_{\text{temp}},\ 0,\ 100)
 
 | Variable | Meaning |
 | :--- | :--- |
-| $`S_{\text{final}}`$ | Final blended player risk score (0–100) |
+| $`S_{\text{final}}`$ | Final blended player risk score (0-100) |
 
 </div>
 
@@ -541,11 +544,13 @@ S_{\text{final}} = \text{clip}(S_{\text{eff}} + B_{\text{temp}},\ 0,\ 100)
 
 Neither `04_visualize_analysis.py` nor `player_window.py` duplicates scoring logic; both consume outputs from `chess_fairplay.scoring`.
 
+* **Zero-Stockfish Web Studio (`web/` + `src/web_server.py` + `src/chess_fairplay/game_analysis.py`):**
+  * Standalone zero-build HTML/CSS/JS frontend (GitHub Pages ready) combining a live **Chess.com and Lichess Opponent Ban Audit** (streaming scan with pause/resume, HTTP 429 `Retry-After` backoff, persistent client cache, closure-reason separation, rating loss tracking, CSV export), an interactive **Game Analyzer** with rating-aware **Engine Match Timeline** and eval-state splits, and a precomputed **Forensic Showcase Gallery**.
+  * `src/web_server.py` uses Python stdlib only, serves `web/`, exposes `GET /api/capabilities`, and auto-hooks local Stockfish in `POST /api/analyze-game` when available (otherwise returning graceful zero-Stockfish PGN pacing previews).
 * **Standalone HTML Dashboard (`04_visualize_analysis.py`):**
   * Embeds Plotly JS directly via `plotly.offline.get_plotlyjs()` so `reports/fraud_dashboard.html` renders with zero external network requests; supports `--no-open` for headless/CI execution.
-  * Computes **continuous interpolated move-time medians** from 1-second integer clock bins (`_interpolated_median`) and **game-level Top-1 accuracy averages** on scorable moves from `moves_dataset.parquet`.
+  * Delegates top-5 anomalous game extraction to `scoring.extract_top_anomalous_games`, hides/unlinks Lichess `game_id` URLs when PII masking is enabled, guards `null` `time_cv` values with `"-"`, and reads ML cohort calibration counts dynamically from `classifier_eval.json`.
   * Provides **PII masking** on by default using deterministic truncated SHA-256 hashes (`USR-` + first 6 hex chars of `sha256(username.lower())`). This is an obfuscation display mode, not cryptographic anonymization.
-  * Chart 1 defaults to a `Dense Cluster` viewport (`X: 0-65`, `Y: 0-2.6`) with a dynamic out-of-frame outlier counter and one-click `Full View` toggle; cohort visibility pills stay synchronized across Charts 1 and 3 without clearing the selected player.
 * **Desktop Inspector (`player_window.py`):**
   * Runs parallel `check_player.py` evaluation inside a daemon `threading.Thread` so the Tkinter event loop remains responsive, updating the UI via `root.after(0, ...)` and persisting deduplicated, UTC-timestamped results to `data/processed/custom_player_check.csv`.
   * Renders an Overview tab (pool selector, 0-100 risk gauge with unified `50`/`75` markers, 4 cross-sectional KPI cards, and a Self-Baseline comparison table) alongside 4 embedded Matplotlib charts (`Signature Quadrant`, speed-filtered `Move-Time (0-35s)`, `Accuracy vs. Bracket`, and `Self-Baseline`).
@@ -555,12 +560,13 @@ Neither `04_visualize_analysis.py` nor `player_window.py` duplicates scoring log
 ## 7. Deliberate Design Choices vs. Implementation Limitations
 
 ### Deliberate Design Choices
-* **Parallel `40,000`-node `MultiPV=2` Stockfish (`Threads=1, Hash=64 MB` per worker):** Eliminates Lazy SMP non-determinism, unlocks multi-core throughput across baseline calibration and feature extraction, and exposes the #1 vs. #2 candidate gap (`multipv_gap_cp`) required for forced-move filtering and complexity-time correlation.
+* **Parallel `40,000`-node `MultiPV=2` Stockfish (`Threads=1, Hash=64 MB` per worker):** Eliminates Lazy SMP non-determinism, unlocks multi-core throughput across baseline calibration and feature extraction, reuses MultiPV #2 scores to skip redundant post-move searches, and exposes the #1 vs. #2 candidate gap (`multipv_gap_cp`) required for forced-move filtering and complexity-time correlation.
 * **Win Probability Loss & decided/forced filtering:** Replaces linear centipawn distortion in already-won/lost positions (`|best_cp| > 350`) with expected win-probability drop and excludes trivial forced moves (`gap > 200` or single legal move) and opening theory (`ply <= 16`).
-* **Out-of-sample 6-bracket baseline (`under_1200` to `2400_plus`):** Prevents in-sample leakage on `control_0` and eliminates `<1500` Elo extrapolation bias via dedicated low-Elo supplement calibration.
-* **Player-grouped cross-validation (`StratifiedGroupKFold`):** Guarantees Blitz and Rapid profiles from the same player never leak between training and validation folds when estimating ML ROC-AUC, PR-AUC, and calibrated probabilities.
+* **Out-of-sample 6-bracket baseline (`under_1200` to `2400_plus`):** Prevents in-sample leakage on `control_0` and eliminates `<1500` Elo extrapolation bias via dedicated low-, mid-high-, and high-Elo supplements with `calibrated_game_ids` deduplication.
+* **Nested player-grouped cross-validation (`StratifiedGroupKFold`):** Guarantees Blitz and Rapid profiles from the same player never leak between outer or inner calibration folds.
 
 ### Current Implementation Limitations
 * **Label noise in reference cohorts:** `control_0` accounts are selected via profile heuristics (not verified clean), `suspect_0` are exploratory candidates, and `cheater_1` accounts closed for ToS violations may include non-engine offenses (sandbagging, boosting) or intermittent cheating across games.
 * **Top-1 zero-loss shortcut:** Scorable moves matching `pv[0]` are assigned `wp_loss = 0.0` / `cp_loss = 0` directly without a post-move search; minor search-horizon noise at 40,000 nodes can slightly understate true loss on sharp tactical positions.
 * **Critical-move minimum sample:** `critical_top1_pct` requires at least `MIN_CRITICAL_MOVES = 10` critical positions (`is_scorable == 1`, `|best_cp| <= 150`, `multipv_gap_cp <= 120`); otherwise it returns `NULL` and falls back to overall `top1_pct` to prevent small-sample spikes.
+* **Self-baseline pacing coverage:** `evaluate_self_baseline` now passes all 4 pacing pillars (`time_cv`, `time_iqr_ratio`, `fast_recapture_rate`, `complexity_time_corr`) into `compute_robotic_pacing_score`, while legacy game tables lacking the newer columns gracefully fall back to the available pillars.

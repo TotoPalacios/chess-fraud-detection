@@ -2,6 +2,7 @@ import json
 import time
 import threading
 from itertools import cycle
+from urllib.parse import quote
 import requests
 from tqdm import tqdm
 
@@ -111,6 +112,7 @@ class LichessClient:
         raise_for_status: bool = False,
     ) -> requests.Response | None:
         """Execute an HTTP request with retry handling for 429, 5xx, and transient network errors."""
+        resp = None
         for attempt in range(self.max_retries):
             self._throttle()
             self._last_req_ts = time.monotonic()
@@ -124,26 +126,6 @@ class LichessClient:
                     stream=stream,
                     timeout=timeout,
                 )
-                if resp.status_code == 429:
-                    retry_after = resp.headers.get("Retry-After")
-                    try:
-                        wait = max(5, int(retry_after))
-                    except (TypeError, ValueError):
-                        wait = min(60, 5 * (attempt + 1))
-                    resp.close()
-                    tqdm.write(f"[RATE LIMIT] Waiting {wait}s...")
-                    time.sleep(wait)
-                    continue
-
-                if resp.status_code in (500, 502, 503, 504):
-                    resp.close()
-                    time.sleep(min(30, 3 * (attempt + 1)))
-                    continue
-
-                if raise_for_status:
-                    resp.raise_for_status()
-                return resp
-
             except requests.RequestException as exc:
                 if attempt == self.max_retries - 1:
                     if raise_for_status:
@@ -151,8 +133,32 @@ class LichessClient:
                     tqdm.write(f"[API ERROR] {type(exc).__name__}: {exc}")
                     return None
                 time.sleep(min(20, 2 ** attempt))
+                continue
 
-        return None
+            if resp.status_code == 429:
+                retry_after = resp.headers.get("Retry-After")
+                try:
+                    wait = max(5, int(retry_after))
+                except (TypeError, ValueError):
+                    wait = min(60, 5 * (attempt + 1))
+                resp.close()
+                tqdm.write(f"[RATE LIMIT] Waiting {wait}s...")
+                time.sleep(wait)
+                resp = None
+                continue
+
+            if resp.status_code in (500, 502, 503, 504):
+                resp.close()
+                resp = None
+                time.sleep(min(30, 3 * (attempt + 1)))
+                continue
+
+            break
+
+        if resp is not None and raise_for_status:
+            # Raise deterministic 4xx outside the retry loop so typos/404s never stall
+            resp.raise_for_status()
+        return resp
 
     def get(self, url: str, **kwargs) -> requests.Response | None:
         return self.request("GET", url, **kwargs)
@@ -179,8 +185,9 @@ class LichessClient:
         if rated is not None:
             params["rated"] = "true" if rated else "false"
 
+        safe_user = quote(username.strip().lower(), safe="")
         resp = self.get(
-            f"{API_BASE}/games/user/{username.lower()}",
+            f"{API_BASE}/games/user/{safe_user}",
             params=params,
             headers={"Accept": "application/x-chess-pgn"},
             timeout=(10, 45),
@@ -209,8 +216,9 @@ class LichessClient:
 
     def fetch_rating_history(self, username: str) -> list:
         """Fetch rating history list for a user, returning [] on non-200 or decode error."""
+        safe_user = quote(username.strip(), safe="")
         resp = self.get(
-            f"{API_BASE}/user/{username}/rating-history",
+            f"{API_BASE}/user/{safe_user}/rating-history",
             headers={"Accept": "application/json"},
             timeout=(10, 20),
         )

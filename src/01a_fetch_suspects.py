@@ -12,7 +12,7 @@ if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
 from chess_fairplay.config import DATA_RAW_DIR, load_lichess_token
-from chess_fairplay.engine import get_elo_bracket
+from chess_fairplay.engine import get_elo_bracket, summarize_existing_pgn_quotas
 from chess_fairplay.lichess_client import API_BASE, LichessClient, tqdm_spinner
 
 RAW_DIR = str(DATA_RAW_DIR)
@@ -252,7 +252,12 @@ def print_funnel_diagnostics(active_profiles: list[dict], now_ms: float):
     print(f"    Missing age / Elo   : {missing_age} / {missing_elo}\n")
 
 
-def classify_players(profiles: list[dict], existing_suspects: set[str], existing_controls: set[str]) -> dict:
+def classify_players(
+    profiles: list[dict],
+    existing_suspects: set[str],
+    existing_controls: set[str],
+    existing_control_quotas: tuple[dict[str, int], dict[str, int], dict[tuple[str, str], int]] | None = None,
+) -> dict:
     """Select suspect_0 via behavioral anomaly + rating spikes, and control_0 from stable players."""
     buckets = {"suspect_0": [], "control_0": []}
     need_suspects = max(0, TARGET_COUNTS["suspect_0"] - len(existing_suspects))
@@ -318,9 +323,15 @@ def classify_players(profiles: list[dict], existing_suspects: set[str], existing
         print(f"    [SUSPECT_0 score={pts}] {uname} (Elo: {sig['best_elo']}, {', '.join(item_reasons)})")
 
     selected_suspect_set = {u.lower() for u in buckets["suspect_0"]}
-    control_speed_counts = {"blitz": 0, "rapid": 0}
-    control_high_elo_counts = {"blitz": 0, "rapid": 0}
-    control_cell_counts: dict[tuple[str, str], int] = {}
+    if existing_control_quotas is not None:
+        sp_c, hi_c, cell_c = existing_control_quotas
+        control_speed_counts = {"blitz": int(sp_c.get("blitz", 0)), "rapid": int(sp_c.get("rapid", 0))}
+        control_high_elo_counts = {"blitz": int(hi_c.get("blitz", 0)), "rapid": int(hi_c.get("rapid", 0))}
+        control_cell_counts: dict[tuple[str, str], int] = dict(cell_c)
+    else:
+        control_speed_counts = {"blitz": 0, "rapid": 0}
+        control_high_elo_counts = {"blitz": 0, "rapid": 0}
+        control_cell_counts = {}
     control_speed_map: dict[str, str] = {}
 
     min_high_elo = max(0, int(globals().get("MIN_HIGH_ELO_PER_SPEED", 0)))
@@ -462,8 +473,15 @@ def main(argv: list[str] | None = None):
         usernames.extend(u for u in lb_users if u.lower() not in seen_u)
         print(f"[+] Added {len(lb_users)} leaderboard candidates for 2100+/2400+ control targeting.")
 
+    existing_control_quotas = summarize_existing_pgn_quotas(RAW_DIR, ("control_0_", "legit_"))
+    print(f"[*] Existing on-disk control_0 quotas: speed={existing_control_quotas[0]}, high_elo={existing_control_quotas[1]}")
     profiles = fetch_users_batch(usernames)
-    buckets = classify_players(profiles, existing_suspects, existing_controls)
+    buckets = classify_players(
+        profiles,
+        existing_suspects,
+        existing_controls,
+        existing_control_quotas=existing_control_quotas,
+    )
     control_speed_map = buckets.pop("_control_speed_map", {})
 
     print("\n[*] New Players Selected:")

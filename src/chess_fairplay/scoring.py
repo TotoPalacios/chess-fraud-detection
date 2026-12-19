@@ -1,6 +1,7 @@
 import inspect
 import json
 import math
+import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 import joblib
@@ -19,6 +20,7 @@ from sklearn.preprocessing import StandardScaler
 from chess_fairplay.config import (
     BASELINE_JSON,
     BLUNDER_WP_LOSS_THRESHOLD,
+    CLASSIFIER_EVAL_JSON,
     CLASSIFIER_MODEL_PATH,
     CP_LOSS_CAP,
     CUSTOM_CHECK_CSV,
@@ -114,7 +116,8 @@ def load_baseline_df(json_path: str | Path = BASELINE_JSON) -> pd.DataFrame:
             crit_top1_mean = metrics.get("critical_top1_mean", top1_mean)
             crit_top1_std = max(metrics.get("critical_top1_std", top1_std), 0.05)
             blunder_mean = metrics.get("blunder_rate_mean", 0.12)
-            blunder_std = max(metrics.get("blunder_rate_std", 0.10), 0.05)
+            # Binomial per-move std sqrt(0.12 * 0.88) ~= 0.325 for legacy JSONs lacking blunder_rate_std
+            blunder_std = max(metrics.get("blunder_rate_std", 0.325), 0.05)
 
             cv_mean = metrics.get("winsor_time_cv_mean", metrics.get("time_cv_mean", 1.05))
             cv_std = max(metrics.get("winsor_time_cv_std", metrics.get("time_cv_std", 0.25)), 0.12)
@@ -510,9 +513,10 @@ def compute_cross_sectional_score(
 
     # Compare critical-position Top-1 against dedicated critical-position baseline (when >= MIN_CRITICAL_MOVES)
     if critical_top1_pct is not None and not np.isnan(critical_top1_pct):
-        crit_excess = max(0.0, float(critical_top1_pct) - (float(exp_critical_top1) * 100.0))
+        crit_delta = float(critical_top1_pct) - (float(exp_critical_top1) * 100.0)
     else:
-        crit_excess = max(0.0, float(top1_pct) - (float(exp_top1) * 100.0))
+        crit_delta = float(top1_pct) - (float(exp_top1) * 100.0)
+    crit_excess = max(0.0, crit_delta)
 
     pacing_weight = 2.0 if (z_accuracy_wp > 0.5 or z_peak_wp > 1.0) else 0.4
 
@@ -532,6 +536,7 @@ def compute_cross_sectional_score(
         "z_top1_match": z_top1_match,
         "z_peak_wp": z_peak_wp,
         "z_peak_top1": z_peak_top1,
+        "critical_top1_delta": round(crit_delta, 2),
         "critical_top1_excess": round(crit_excess, 2),
         "cross_sectional_score": cs_score,
     }
@@ -572,6 +577,8 @@ def aggregate_game_level(enriched_df: pd.DataFrame) -> pd.DataFrame:
             "game_avg_move_time": pacing["avg_move_time"],
             "game_time_cv": pacing["winsorized_time_cv"],
             "game_time_iqr": pacing["time_iqr_ratio"],
+            "game_fast_recapture": pacing["fast_recapture_rate"],
+            "game_complexity_corr": pacing["complexity_time_corr"],
             "exp_cp_loss": float(scorable["ref_cp_loss_mean"].mean()),
             "exp_cp_loss_std": float(scorable["ref_cp_loss_std"].mean()),
             "exp_capped_cp_loss": float(scorable["ref_capped_cp_loss_mean"].mean()),
@@ -659,10 +666,12 @@ def score_profiles_cross_sectional(
         exp_blunder_rate_std = (
             float(scorable["ref_blunder_rate_std"].mean())
             if "ref_blunder_rate_std" in scorable.columns and scorable["ref_blunder_rate_std"].notna().any()
-            else 0.10
+            else 0.325
         )
+        n_eff_blunder = min(max(moves_analyzed, 1), MAX_EFF_MOVES)
+        se_blunder = max(exp_blunder_rate_std, 0.05) / math.sqrt(n_eff_blunder)
         blunder_rate = round(float((scorable["wp_loss"] > BLUNDER_WP_LOSS_THRESHOLD).mean()), 4)
-        blunder_avoidance_z = round((exp_blunder_rate - blunder_rate) / max(exp_blunder_rate_std, 0.05), 2)
+        blunder_avoidance_z = round((exp_blunder_rate - blunder_rate) / se_blunder, 2)
         exp_time_cv = float(grp["ref_time_cv_mean"].mean())
         exp_time_cv_std = float(grp["ref_time_cv_std"].mean())
         exp_time_iqr = float(grp["ref_time_iqr_mean"].mean())
@@ -752,6 +761,7 @@ def score_profiles_cross_sectional(
             "peak3_top1_pct": round(peak3["peak3_top1_pct"], 2),
             "critical_top1_pct": critical_top1_pct,
             "baseline_critical_top1_pct": round(exp_critical_top1 * 100.0, 2),
+            "critical_top1_delta": cs["critical_top1_delta"],
             "critical_top1_excess": cs["critical_top1_excess"],
             "blunder_rate": blunder_rate,
             "baseline_blunder_rate": round(exp_blunder_rate, 4),
@@ -928,9 +938,33 @@ def evaluate_self_baseline(
             crit_top1 = np.nan
 
         cv_sub = sub.dropna(subset=["game_time_cv"])
+        def _wmean(col: str, default: float = np.nan) -> float:
+            if col not in sub.columns:
+                return default
+            valid = sub.dropna(subset=[col])
+            if valid.empty:
+                return default
+            return float(np.average(valid[col], weights=valid["game_moves"].clip(lower=1)))
+
         if not cv_sub.empty:
             t_cv = float(np.average(cv_sub["game_time_cv"], weights=cv_sub["game_moves"].clip(lower=1)))
-            rob = compute_robotic_pacing_score(t_cv, exp_t_cv, exp_t_cv_std)
+            t_iqr = _wmean("game_time_iqr")
+            t_recap = _wmean("game_fast_recapture")
+            t_corr = _wmean("game_complexity_corr")
+            rob = compute_robotic_pacing_score(
+                t_cv,
+                exp_t_cv,
+                exp_t_cv_std,
+                time_iqr_ratio=None if np.isnan(t_iqr) else t_iqr,
+                exp_time_iqr=_wmean("exp_time_iqr", 1.10),
+                exp_time_iqr_std=_wmean("exp_time_iqr_std", 0.35),
+                fast_recapture_rate=None if np.isnan(t_recap) else t_recap,
+                exp_fast_recapture=_wmean("exp_fast_recapture", 0.65),
+                exp_fast_recapture_std=_wmean("exp_fast_recapture_std", 0.20),
+                complexity_time_corr=None if np.isnan(t_corr) else t_corr,
+                exp_complexity_corr=_wmean("exp_complexity_corr", 0.15),
+                exp_complexity_corr_std=_wmean("exp_complexity_corr_std", 0.15),
+            )
         else:
             t_cv = np.nan
             rob = 0.0
@@ -1174,11 +1208,33 @@ def score_player_with_temporal(
 CLASSIFIER_FEATURES = [
     "z_accuracy_wp",
     "z_peak_wp",
-    "critical_top1_excess",
+    "critical_top1_delta",
     "z_time_cv",
     "z_fast_recapture",
     "z_complexity_corr",
 ]
+
+
+def format_ml_calibration_note(eval_json_path: str | Path = CLASSIFIER_EVAL_JSON) -> str:
+    """Build dynamic balanced-cohort calibration note from classifier_eval.json."""
+    path = Path(eval_json_path)
+    if path.is_file():
+        try:
+            with path.open("r", encoding="utf-8") as f:
+                data = json.load(f)
+            n_ch = data.get("n_cheater_profiles")
+            n_co = data.get("n_control_profiles")
+            if isinstance(n_ch, int) and isinstance(n_co, int) and (n_ch + n_co) > 0:
+                return (
+                    f"ml_cheating_prob is a balanced-cohort score calibrated on "
+                    f"{n_ch} cheaters / {n_co} controls, not real-world Lichess prevalence."
+                )
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+    return (
+        "ml_cheating_prob is a balanced-cohort score calibrated on the labeled "
+        "training sample, not real-world Lichess prevalence."
+    )
 
 
 def _build_feature_matrix(df: pd.DataFrame) -> pd.DataFrame:
@@ -1186,6 +1242,8 @@ def _build_feature_matrix(df: pd.DataFrame) -> pd.DataFrame:
     for col in CLASSIFIER_FEATURES:
         if col in df.columns:
             feat[col] = pd.to_numeric(df[col], errors="coerce")
+        elif col == "critical_top1_delta" and "critical_top1_excess" in df.columns:
+            feat[col] = pd.to_numeric(df["critical_top1_excess"], errors="coerce")
         else:
             feat[col] = np.nan
     return feat
@@ -1233,27 +1291,57 @@ def _compute_within_speed_metrics(speeds: np.ndarray, y_true: np.ndarray, y_prob
     return out
 
 
-def _fit_nested_calibrated(builder, X_tr: pd.DataFrame, y_tr: np.ndarray):
-    """Fit Platt sigmoid calibration strictly out-of-fold inside the training split via CalibratedClassifierCV."""
-    min_class = int(min(np.sum(y_tr == 1), np.sum(y_tr == 0)))
-    inner_splits = min(3, min_class)
-    if inner_splits >= 2:
-        inner_cv = StratifiedKFold(n_splits=inner_splits, shuffle=True, random_state=42)
-        cal = CalibratedClassifierCV(estimator=builder(), method="sigmoid", cv=inner_cv)
-        cal.fit(X_tr, y_tr)
-        return cal
+def _fit_nested_calibrated(
+    builder,
+    X_tr: pd.DataFrame,
+    y_tr: np.ndarray,
+    groups_tr: np.ndarray | None = None,
+):
+    """Fit Platt sigmoid calibration strictly out-of-fold inside the training split.
+
+    Uses StratifiedGroupKFold when groups_tr is supplied so a player's Blitz and Rapid
+    profiles never split across inner calibration folds.
+    """
+    if groups_tr is not None:
+        g_arr = np.asarray(groups_tr)
+        pos_groups = len(np.unique(g_arr[y_tr == 1]))
+        neg_groups = len(np.unique(g_arr[y_tr == 0]))
+        inner_splits = min(3, pos_groups, neg_groups)
+        if inner_splits >= 2:
+            inner_cv = list(StratifiedGroupKFold(n_splits=inner_splits).split(X_tr, y_tr, g_arr))
+            cal = CalibratedClassifierCV(estimator=builder(), method="sigmoid", cv=inner_cv)
+            cal.fit(X_tr, y_tr)
+            return cal
+    else:
+        min_class = int(min(np.sum(y_tr == 1), np.sum(y_tr == 0)))
+        inner_splits = min(3, min_class)
+        if inner_splits >= 2:
+            inner_cv = StratifiedKFold(n_splits=inner_splits, shuffle=True, random_state=42)
+            cal = CalibratedClassifierCV(estimator=builder(), method="sigmoid", cv=inner_cv)
+            cal.fit(X_tr, y_tr)
+            return cal
     est = builder()
     est.fit(X_tr, y_tr)
     return est
 
 
 def load_classifier_artifact(model_path: str | Path = CLASSIFIER_MODEL_PATH) -> dict | None:
-    """Load serialized calibrated classifier artifact if present on disk."""
+    """Load serialized calibrated classifier artifact if present and valid on disk."""
     path = Path(model_path)
     if not path.is_file():
         return None
-    artifact = joblib.load(path)
-    if not isinstance(artifact, dict) or "model" not in artifact or "features" not in artifact:
+    try:
+        artifact = joblib.load(path)
+    except Exception as exc:
+        warnings.warn(f"Failed to load classifier artifact {path}: {exc}", RuntimeWarning, stacklevel=2)
+        return None
+    if (
+        not isinstance(artifact, dict)
+        or not isinstance(artifact.get("features"), list)
+        or not artifact["features"]
+        or not hasattr(artifact.get("model"), "predict_proba")
+    ):
+        warnings.warn(f"Invalid classifier artifact schema in {path}; ignoring model.", RuntimeWarning, stacklevel=2)
         return None
     return artifact
 
@@ -1273,7 +1361,12 @@ def predict_ml_cheating_prob(
     features = artifact["features"]
     X = pd.DataFrame(index=out.index)
     for col in features:
-        X[col] = pd.to_numeric(out[col], errors="coerce") if col in out.columns else np.nan
+        if col in out.columns:
+            X[col] = pd.to_numeric(out[col], errors="coerce")
+        elif col == "critical_top1_delta" and "critical_top1_excess" in out.columns:
+            X[col] = pd.to_numeric(out["critical_top1_excess"], errors="coerce")
+        else:
+            X[col] = np.nan
     probs = artifact["model"].predict_proba(X)[:, 1]
     out["ml_cheating_prob"] = np.round(probs, 4)
     out["ml_risk_score"] = np.round(probs * 100.0, 1)
@@ -1335,7 +1428,7 @@ def fit_and_evaluate_classifier(
     heuristic_scores = np.clip(labeled["fraud_risk_score"].to_numpy(dtype=float) / 100.0, 0.0, 1.0)
     eval_report = {
         "status": "OK",
-        "cv_strategy": f"StratifiedGroupKFold(n_splits={eff_splits}, group=player) + nested CalibratedClassifierCV(sigmoid)",
+        "cv_strategy": f"StratifiedGroupKFold(n_splits={eff_splits}, group=player) + nested grouped CalibratedClassifierCV(sigmoid)",
         "n_labeled_profiles": int(len(labeled)),
         "n_cheater_profiles": int(y.sum()),
         "n_control_profiles": int((1 - y).sum()),
@@ -1362,7 +1455,7 @@ def fit_and_evaluate_classifier(
             raw_est.fit(X_lab.iloc[tr_idx], y[tr_idx])
             oof_raw[va_idx] = raw_est.predict_proba(X_lab.iloc[va_idx])[:, 1]
 
-            cal_est = _fit_nested_calibrated(builder, X_lab.iloc[tr_idx], y[tr_idx])
+            cal_est = _fit_nested_calibrated(builder, X_lab.iloc[tr_idx], y[tr_idx], groups_tr=groups[tr_idx])
             oof_cal[va_idx] = cal_est.predict_proba(X_lab.iloc[va_idx])[:, 1]
 
         overall = _compute_eval_metrics(y, oof_cal)
@@ -1387,7 +1480,7 @@ def fit_and_evaluate_classifier(
     result_df.loc[labeled.index, "ml_cheating_prob"] = np.round(best_oof_cal, 4)
 
     # Fit nested-calibrated selected model on all labeled data to score unlabeled profiles & persist artifact
-    full_cal = _fit_nested_calibrated(models[best_name], X_lab, y)
+    full_cal = _fit_nested_calibrated(models[best_name], X_lab, y, groups_tr=groups)
 
     unlabeled_mask = ~labeled_mask
     if unlabeled_mask.any():

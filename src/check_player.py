@@ -47,6 +47,7 @@ from chess_fairplay.scoring import (
     enrich_moves_with_baseline,
     evaluate_self_baseline as _evaluate_self_baseline,
     extract_top_anomalous_games,
+    format_ml_calibration_note,
     load_baseline_df,
     predict_ml_cheating_prob,
     save_custom_player_result,
@@ -206,7 +207,7 @@ def main():
     avail_cols = [c for c in display_cols if c in result_df.columns]
     print(result_df[avail_cols].to_string(index=False))
     if "ml_cheating_prob" in avail_cols:
-        print("\n[Note] ml_cheating_prob is a balanced-cohort score calibrated on a 50/50 sample (40 cheaters / 40 controls), not real-world Lichess prevalence.")
+        print(f"\n[Note] {format_ml_calibration_note()}")
 
     top_games = extract_top_anomalous_games(enrich_moves_with_baseline(moves_df, baseline_df), top_n=5)
     if not top_games.empty:

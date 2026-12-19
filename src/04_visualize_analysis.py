@@ -21,6 +21,10 @@ from chess_fairplay.config import (
     RANKING_CSV as _RANKING_CSV,
     REPORTS_DIR,
 )
+from chess_fairplay.scoring import (
+    extract_top_anomalous_games,
+    format_ml_calibration_note,
+)
 
 
 # ==============================================================================
@@ -168,56 +172,47 @@ def build_summary_kpis(df_players: pd.DataFrame, df_moves: pd.DataFrame) -> dict
 
 
 def build_top_games_map(df_moves: pd.DataFrame, df_players: pd.DataFrame, top_n: int = 5) -> dict:
-    """Precompute top-N most anomalous games per (player, speed) with Lichess URLs and flagged moves."""
-    if df_moves.empty or "game_id" not in df_moves.columns:
+    """Precompute top-N most anomalous games per (player, speed) using shared scoring logic."""
+    if df_moves.empty or "game_id" not in df_moves.columns or "wp_loss" not in df_moves.columns:
         return {}
 
-    exp_map = {}
-    for row in df_players.itertuples(index=False):
-        key = f"{str(row.player).lower()}|{str(row.speed).lower()}"
-        exp_map[key] = (
-            float(getattr(row, "baseline_wp_loss", np.nan)),
-            float(getattr(row, "baseline_top1_pct", np.nan)),
-        )
+    work = df_moves.copy()
+    if "is_scorable" not in work.columns:
+        work["is_scorable"] = 1
+    if "is_critical" not in work.columns:
+        work["is_critical"] = 0
 
-    scorable = df_moves[df_moves["is_scorable"] == 1] if "is_scorable" in df_moves.columns else df_moves
-    scorable = scorable.dropna(subset=["wp_loss", "top1_match"]) if "wp_loss" in scorable.columns else scorable
-    if scorable.empty:
+    if "ref_wp_loss_mean" not in work.columns or "ref_top1_mean" not in work.columns:
+        wp_map = {}
+        top1_map = {}
+        for row in df_players.itertuples(index=False):
+            k = (str(row.player).lower(), str(row.speed).lower())
+            wp_map[k] = float(getattr(row, "baseline_wp_loss", np.nan))
+            top1_map[k] = float(getattr(row, "baseline_top1_pct", np.nan)) / 100.0
+        keys = list(zip(work["player"].astype(str).str.lower(), work["speed"].astype(str).str.lower()))
+        if "ref_wp_loss_mean" not in work.columns:
+            work["ref_wp_loss_mean"] = [wp_map.get(k, np.nan) for k in keys]
+        if "ref_top1_mean" not in work.columns:
+            work["ref_top1_mean"] = [top1_map.get(k, np.nan) for k in keys]
+
+    top_df = extract_top_anomalous_games(work, top_n=top_n, min_game_moves=6)
+    if top_df.empty:
         return {}
 
     grouped_games: dict[str, list[dict]] = {}
-    for (player, speed, game_id), grp in scorable.groupby(["player", "speed", "game_id"], sort=False):
-        if len(grp) < 6:
-            continue
-        key = f"{str(player).lower()}|{str(speed).lower()}"
-        game_wp = float(grp["wp_loss"].mean())
-        game_top1 = float(grp["top1_match"].mean() * 100.0)
-        exp_wp, exp_top1 = exp_map.get(key, (game_wp, game_top1))
-        if np.isnan(exp_wp):
-            exp_wp = game_wp
-        if np.isnan(exp_top1):
-            exp_top1 = game_top1
-
-        flagged = grp[(grp["is_critical"] == 1) & (grp["top1_match"] == 1)] if "is_critical" in grp.columns else grp[grp["top1_match"] == 1]
-        if flagged.empty:
-            flagged = grp[grp["top1_match"] == 1]
-        move_nums = sorted({int(m) for m in flagged["move_number"].dropna().tolist()})[:8] if "move_number" in flagged.columns else []
-        gid = str(game_id).strip()
+    for row in top_df.itertuples(index=False):
+        key = f"{str(row.player).lower()}|{str(row.speed).lower()}"
         grouped_games.setdefault(key, []).append({
-            "game_id": gid,
-            "url": f"https://lichess.org/{gid}" if gid else "",
-            "moves": int(len(grp)),
-            "wp": round(game_wp, 2),
-            "exp_wp": round(exp_wp, 2),
-            "delta": round(exp_wp - game_wp, 2),
-            "top1": round(game_top1, 1),
-            "exp_top1": round(exp_top1, 1),
-            "flagged": ",".join(str(m) for m in move_nums),
+            "game_id": str(row.game_id),
+            "url": str(row.lichess_url),
+            "moves": int(row.scorable_moves),
+            "wp": float(row.game_wp_loss),
+            "exp_wp": float(row.exp_wp_loss),
+            "delta": float(row.wp_loss_delta),
+            "top1": float(row.game_top1_pct),
+            "exp_top1": float(row.exp_top1_pct),
+            "flagged": str(row.flagged_moves),
         })
-
-    for key in list(grouped_games.keys()):
-        grouped_games[key].sort(key=lambda g: (g["delta"], g["top1"]), reverse=True)
-        grouped_games[key] = grouped_games[key][:top_n]
     return grouped_games
 
 
@@ -1334,7 +1329,7 @@ HTML_SHELL = r"""<!DOCTYPE html>
             <th onclick="sortBy('top1_pct')">Top-1 % <span class="sort-arrow" id="sort-top1_pct"></span></th>
             <th onclick="sortBy('time_cv')">Time CV <span class="sort-arrow" id="sort-time_cv"></span></th>
             <th onclick="sortBy('fraud_risk_score')">Risk Score <span class="sort-arrow" id="sort-fraud_risk_score">&#9660;</span></th>
-            <th onclick="sortBy('ml_cheating_prob')" title="Balanced-cohort score calibrated on a 50/50 sample (40 cheaters / 40 controls), not real-world Lichess prevalence">ML Prob (50/50) <span class="sort-arrow" id="sort-ml_cheating_prob"></span></th>
+            <th onclick="sortBy('ml_cheating_prob')" title="__ML_CALIBRATION_NOTE__">ML Prob (50/50) <span class="sort-arrow" id="sort-ml_cheating_prob"></span></th>
             <th onclick="sortBy('risk_tier')">Tier <span class="sort-arrow" id="sort-risk_tier"></span></th>
           </tr>
         </thead>
@@ -1364,6 +1359,7 @@ HTML_SHELL = r"""<!DOCTYPE html>
   const P2_SHAPES = __P2_SHAPES_JSON__;
   const P2_ANNS = __P2_ANNS_JSON__;
   const P3_COHORT_TRACES = __P3_COHORT_TRACES_JSON__;
+  const ML_CALIBRATION_NOTE = __ML_CALIBRATION_NOTE_JSON__;
 
   const PLOT_CONFIG = {
     responsive: true,
@@ -1401,6 +1397,12 @@ HTML_SHELL = r"""<!DOCTYPE html>
     suspect_0: true,
     cheater_1: true
   };
+
+  function fmtNum(val, digits) {
+    if (val == null || val === "") return "-";
+    const n = Number(val);
+    return Number.isFinite(n) ? n.toFixed(digits) : "-";
+  }
 
   function escapeHtml(str) {
     return String(str ?? "")
@@ -1836,8 +1838,8 @@ HTML_SHELL = r"""<!DOCTYPE html>
       <div class="inspector-kpi-grid">
         <div class="inspector-kpi-box">
           <div class="inspector-kpi-label">Fraud Risk Score</div>
-          <div class="inspector-kpi-val">${Number(record.fraud_risk_score).toFixed(1)} / 100</div>
-          <div class="inspector-kpi-sub">ML Prob (50/50 cohort, not prevalence): ${record.ml_cheating_prob != null && !Number.isNaN(Number(record.ml_cheating_prob)) ? (Number(record.ml_cheating_prob) * 100).toFixed(1) + "%" : "—"} | Z-Acc: ${zAcc} | Z-Top1: ${zTop1}</div>
+          <div class="inspector-kpi-val">${fmtNum(record.fraud_risk_score, 1)} / 100</div>
+          <div class="inspector-kpi-sub" title="${escapeHtml(ML_CALIBRATION_NOTE)}">ML Prob (50/50 cohort, not prevalence): ${record.ml_cheating_prob != null && Number.isFinite(Number(record.ml_cheating_prob)) ? (Number(record.ml_cheating_prob) * 100).toFixed(1) + "%" : "-"} | Z-Acc: ${zAcc} | Z-Top1: ${zTop1}</div>
         </div>
         <div class="inspector-kpi-box">
           <div class="inspector-kpi-label">Max Elo &amp; Sample</div>
@@ -1846,32 +1848,37 @@ HTML_SHELL = r"""<!DOCTYPE html>
         </div>
         <div class="inspector-kpi-box">
           <div class="inspector-kpi-label">Avg CP Loss</div>
-          <div class="inspector-kpi-val">${Number(record.avg_cp_loss).toFixed(2)}</div>
-          <div class="inspector-kpi-sub">Expected Baseline: ${Number(record.baseline_cp_loss).toFixed(2)}</div>
+          <div class="inspector-kpi-val">${fmtNum(record.avg_cp_loss, 2)}</div>
+          <div class="inspector-kpi-sub">Expected Baseline: ${fmtNum(record.baseline_cp_loss, 2)}</div>
         </div>
         <div class="inspector-kpi-box">
           <div class="inspector-kpi-label">Top-1 Engine Match</div>
-          <div class="inspector-kpi-val">${Number(record.top1_pct).toFixed(1)}%</div>
+          <div class="inspector-kpi-val">${fmtNum(record.top1_pct, 1)}%</div>
           <div class="inspector-kpi-sub">Cohort Game Avg: ${cohortAvgText} | Crit: ${critTop1}</div>
         </div>
         <div class="inspector-kpi-box">
           <div class="inspector-kpi-label">Clock Variability (CV)</div>
-          <div class="inspector-kpi-val">${Number(record.time_cv).toFixed(3)}</div>
+          <div class="inspector-kpi-val">${fmtNum(record.time_cv, 3)}</div>
           <div class="inspector-kpi-sub">${medText}</div>
         </div>
       </div>
       ${(() => {
         const tg = TOP_GAMES[selectedKey] || [];
         if (!tg.length) return "";
-        const rowsHtml = tg.map(g => `
+        const rowsHtml = tg.map((g, idx) => {
+          const gameCell = maskEnabled
+            ? `<span class="masked-id">Game #${idx + 1} (PII masked)</span>`
+            : `<a class="player-link" href="${escapeHtml(g.url)}" target="_blank" rel="noopener">${escapeHtml(g.game_id)}</a>`;
+          return `
           <tr>
-            <td><a class="player-link" href="${escapeHtml(g.url)}" target="_blank" rel="noopener">${escapeHtml(g.game_id)}</a></td>
+            <td>${gameCell}</td>
             <td>${g.moves}</td>
-            <td>${Number(g.wp).toFixed(2)} vs ${Number(g.exp_wp).toFixed(2)}</td>
-            <td>${Number(g.top1).toFixed(1)}% vs ${Number(g.exp_top1).toFixed(1)}%</td>
-            <td>${escapeHtml(g.flagged || "—")}</td>
+            <td>${fmtNum(g.wp, 2)} vs ${fmtNum(g.exp_wp, 2)}</td>
+            <td>${fmtNum(g.top1, 1)}% vs ${fmtNum(g.exp_top1, 1)}%</td>
+            <td>${escapeHtml(g.flagged || "-")}</td>
           </tr>
-        `).join("");
+        `;
+        }).join("");
         return `
           <div style="margin-top:12px;">
             <div class="inspector-kpi-label" style="margin-bottom:6px;">Top ${tg.length} Most Anomalous Games (WP Loss vs. Expected)</div>
@@ -2008,17 +2015,17 @@ HTML_SHELL = r"""<!DOCTYPE html>
           <td>${escapeHtml(String(r.speed).toUpperCase())}</td>
           <td>${r.max_elo}</td>
           <td>${r.moves_analyzed ?? "-"}</td>
-          <td>${Number(r.avg_cp_loss).toFixed(2)}</td>
-          <td>${Number(r.baseline_cp_loss).toFixed(2)}</td>
-          <td>${Number(r.top1_pct).toFixed(1)}%</td>
-          <td>${Number(r.time_cv).toFixed(3)}</td>
+          <td>${fmtNum(r.avg_cp_loss, 2)}</td>
+          <td>${fmtNum(r.baseline_cp_loss, 2)}</td>
+          <td>${fmtNum(r.top1_pct, 1)}%</td>
+          <td>${fmtNum(r.time_cv, 3)}</td>
           <td>
             <div class="score-cell">
               <strong>${scoreVal.toFixed(1)}</strong>
               <span class="score-bar-track"><span class="score-bar-fill" style="width:${barWidth}%;background:${barColor};"></span></span>
             </div>
           </td>
-          <td>${r.ml_cheating_prob != null && !Number.isNaN(Number(r.ml_cheating_prob)) ? (Number(r.ml_cheating_prob) * 100).toFixed(1) + "%" : "—"}</td>
+          <td>${r.ml_cheating_prob != null && Number.isFinite(Number(r.ml_cheating_prob)) ? (Number(r.ml_cheating_prob) * 100).toFixed(1) + "%" : "-"}</td>
           <td><span class="pill tier-${r.risk_tier}">${escapeHtml(String(r.risk_tier).replace(/_/g, " "))}</span></td>
         </tr>
       `;
@@ -2774,6 +2781,7 @@ def build_interactive_dashboard(
     top_games_json = _safe_json_for_script(json.dumps(build_top_games_map(df_moves, df_players)))
     cohort_acc_json = _safe_json_for_script(json.dumps(cohort_acc_map))
 
+    ml_note = format_ml_calibration_note()
     final_html = (
         HTML_SHELL
         .replace("__PLOTLY_JS__", plotly_js)
@@ -2809,6 +2817,8 @@ def build_interactive_dashboard(
         .replace("__P2_SHAPES_JSON__", _safe_json_for_script(json.dumps(p2_shape_indices)))
         .replace("__P2_ANNS_JSON__", _safe_json_for_script(json.dumps(p2_ann_indices)))
         .replace("__P3_COHORT_TRACES_JSON__", _safe_json_for_script(json.dumps(p3_cohort_traces)))
+        .replace("__ML_CALIBRATION_NOTE__", html.escape(ml_note, quote=True))
+        .replace("__ML_CALIBRATION_NOTE_JSON__", _safe_json_for_script(json.dumps(ml_note)))
     )
 
     with open(OUT_HTML, "w", encoding="utf-8") as f:

@@ -18,7 +18,6 @@ SRC_DIR = os.path.join(BASE_DIR, "src")
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-import chess.engine
 import check_player as cp
 
 DASHBOARD_HTML = os.path.join(BASE_DIR, "reports", "fraud_dashboard.html")

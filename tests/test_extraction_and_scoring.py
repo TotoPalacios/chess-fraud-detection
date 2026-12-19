@@ -1,3 +1,4 @@
+from pathlib import Path
 import chess
 import chess.engine
 import chess.pgn
@@ -159,22 +160,22 @@ def test_extraction_ply16_cutoff_clock_anomalies_and_forced_decided_flags(tmp_pa
 
 
 def test_non_top1_checkmate_incurs_zero_cp_and_wp_loss(tmp_path):
-    # Note: Mate(1) has |best_cp|=9900 (>350), so we test resolve_pending_move directly via unit test
-    # AND test live Stockfish checkmate on a real board.
-    sf_path = config.resolve_stockfish_path()
-    sf = chess.engine.SimpleEngine.popen_uci(sf_path)
-    try:
-        board = chess.Board()
-        for uci in ["f2f3", "e7e5", "g2g4", "d8h4"]:
-            board.push_uci(uci)
-        info = sf.analyse(board, chess.engine.Limit(nodes=1000))
-        assert eng.score_to_cp(info["score"], chess.BLACK) == 10000
-        assert eng.score_to_cp(info["score"], chess.WHITE) == -10000
-    finally:
-        sf.quit()
+    board = chess.Board()
+    for uci in ["f2f3", "e7e5", "g2g4", "d8h4"]:
+        board.push_uci(uci)
+    assert board.is_checkmate()
+    mate_score = chess.engine.PovScore(chess.engine.MateGiven, chess.BLACK)
+    assert eng.score_to_cp(mate_score, chess.BLACK) == 10000
+    assert eng.score_to_cp(mate_score, chess.WHITE) == -10000
+
+    # Verify resolve_pending_move assigns zero loss when Black delivers checkmate
+    pending = {"best_cp": 9900, "top1_match": 0, "is_scorable": 1}
+    resolved = eng.resolve_pending_move(pending, chess.BLACK, board, None, node_limit=1000)
+    assert resolved["cp_loss"] == 0
+    assert resolved["wp_loss"] == 0.0
 
 
-def test_incremental_pgn_caching_skips_extracted_games(tmp_path):
+def test_incremental_pgn_caching_skips_extracted_games(tmp_path, monkeypatch):
     m02 = load_src_module("02_extract_features.py", "m02_cache_test")
     raw_dir = tmp_path / "raw"
     raw_dir.mkdir()
@@ -183,16 +184,46 @@ def test_incremental_pgn_caching_skips_extracted_games(tmp_path):
     pgn1 = _make_long_pgn("180+0", site_id="gameA")
     (raw_dir / "control_0_alice.pgn").write_text(pgn1, encoding="utf-8")
 
-    # Run first extraction (workers=1 with real Stockfish, tiny node_limit for speed)
+    monkeypatch.setattr(m02, "resolve_stockfish_path", lambda: "mock_stockfish")
+    seen_skip_maps = []
+
+    def fake_parallel(file_paths, *args, **kwargs):
+        skip_map = kwargs.get("skip_game_ids_by_player") or {}
+        seen_skip_maps.append(skip_map)
+        rows = []
+        for fp in file_paths:
+            name = Path(fp).stem
+            player = name.split("_")[-1]
+            player_skips = set(skip_map.get(player, set()))
+            text = Path(fp).read_text(encoding="utf-8")
+            for gid in ("gameA", "gameB"):
+                if gid in text and gid not in player_skips:
+                    for mv in (9, 10):
+                        rows.append({
+                            "game_id": gid, "api_order": 0, "date": "2026.01.01", "utc_time": "12:00:00",
+                            "time_control": "180+0", "speed": "blitz", "player": player, "group": "control_0",
+                            "is_cheater_label": 0, "player_elo": 1600, "opp_elo": 1600,
+                            "move_number": mv, "clock_seconds": 170.0 - mv, "move_time": 2.0,
+                            "best_cp": 20, "cp_loss": 10.0, "wp_loss": 1.5, "top1_match": 0,
+                            "is_scorable": 1, "is_critical": 0, "is_recapture": 0, "is_time_scramble": 0,
+                            "multipv_gap_cp": 30,
+                        })
+        return rows
+
+    monkeypatch.setattr(m02, "evaluate_pgn_files_parallel", fake_parallel)
+
     df1 = m02.run_feature_extraction(raw_dir=str(raw_dir), out_path=str(out_pq), workers=1, node_limit=500, force=True)
     assert len(df1) == 2
     assert set(df1["game_id"]) == {"gameA"}
 
-    # Append a second game (blank-line separated per PGN spec) and run incremental extraction with 2 workers
     pgn2 = _make_long_pgn("180+0", site_id="gameB")
     (raw_dir / "control_0_alice.pgn").write_text(pgn1 + "\n\n" + pgn2, encoding="utf-8")
-    (raw_dir / "control_0_bob.pgn").write_text(pgn2.replace('"alice"', '"bob_tmp"').replace('"bob"', '"alice_tmp"').replace('"bob_tmp"', '"bob"'), encoding="utf-8")
+    (raw_dir / "control_0_bob.pgn").write_text(
+        pgn2.replace('"alice"', '"bob_tmp"').replace('"bob"', '"alice_tmp"').replace('"bob_tmp"', '"bob"'),
+        encoding="utf-8",
+    )
     df2 = m02.run_feature_extraction(raw_dir=str(raw_dir), out_path=str(out_pq), workers=2, node_limit=500, force=False)
+    assert "gameA" in seen_skip_maps[-1].get("alice", set())
     alice_df = df2[df2["player"] == "alice"]
     assert len(alice_df) == 4
     assert set(alice_df["game_id"]) == {"gameA", "gameB"}
@@ -555,5 +586,171 @@ def test_multipv3_gating_rejects_multipv2_baseline(tmp_path):
         scoring.validate_multipv_baseline_compat(3, base_v2)
     # MultiPV=3 passes against MultiPV=3 baseline
     scoring.validate_multipv_baseline_compat(3, base_v3)
+
+
+def test_baseline_top_up_excludes_calibrated_ids_and_supports_2100_2399(tmp_path):
+    m00 = load_src_module("00_build_baseline.py", "m00_topup_test")
+    pgn_a = _make_long_pgn("180+0", site_id="already_done")
+    pgn_b = _make_long_pgn("180+0", site_id="fresh_game")
+
+    targeted, new_ids = m00.select_uncalibrated_top_up_games(
+        {"blitz": [pgn_a, pgn_b], "rapid": []},
+        [("blitz", "1500_1799", 500)],
+        {"already_done"},
+    )
+    assert len(targeted["blitz"]) == 1
+    assert new_ids == {"fresh_game"}
+
+    # CLI exposes --supplement-mid-high-elo and --mid-high-elo-target
+    args = m00.build_arg_parser().parse_args(["--supplement-mid-high-elo", "--mid-high-elo-target", "120"])
+    assert args.supplement_mid_high_elo is True
+    assert args.mid_high_elo_target == 120
+    assert "blitz" in m00.MID_HIGH_ELO_PGN_FILES and "rapid" in m00.MID_HIGH_ELO_PGN_FILES
+
+
+def test_blunder_avoidance_se_scaling_and_legacy_std(tmp_path):
+    import json
+    legacy_base = {
+        "schema_version": 2,
+        "multipv": 2,
+        "benchmarks": {
+            "control_0": {
+                "blitz": {
+                    "global": {
+                        "cp_loss_mean": 50.0, "cp_loss_std": 60.0,
+                        "wp_loss_mean": 5.5, "wp_loss_std": 8.0,
+                        "top1_mean": 0.33, "top1_std": 0.47,
+                        "move_time_mean": 4.0, "move_time_std": 5.0,
+                    }
+                }
+            }
+        },
+    }
+    base_path = tmp_path / "legacy_std.json"
+    base_path.write_text(json.dumps(legacy_base), encoding="utf-8")
+    base_df = scoring.load_baseline_df(base_path)
+    assert base_df.iloc[0]["ref_blunder_rate_std"] == pytest.approx(0.325)
+
+    # 100 scorable moves with 0 blunders -> SE = 0.325 / sqrt(100) = 0.0325 -> z = (0.12 - 0) / 0.0325 = 3.69
+    rows = [
+        {
+            "game_id": f"g{m // 10}", "api_order": m // 10, "date": "2026.01.01",
+            "time_control": "180+0", "speed": "blitz", "player": "sharp", "group": "suspect_0",
+            "player_elo": 1700, "move_number": 9 + m, "clock_seconds": 150.0, "move_time": 4.0,
+            "best_cp": 20, "cp_loss": 5.0, "wp_loss": 1.0, "top1_match": 0,
+            "is_scorable": 1, "is_critical": 0, "is_recapture": 0, "is_time_scramble": 0, "multipv_gap_cp": 30,
+        }
+        for m in range(100)
+    ]
+    enriched = scoring.enrich_moves_with_baseline(pd.DataFrame(rows), base_df)
+    ranking, _ = scoring.score_profiles_cross_sectional(enriched)
+    assert ranking.iloc[0]["blunder_avoidance_z"] == pytest.approx(3.69, abs=0.05)
+
+
+def test_quota_seeding_from_disk_and_01b_while_loop(tmp_path, monkeypatch):
+    m01b = load_src_module("01b_fetch_cheaters.py", "m01b_quota_test")
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    pgn_blitz = _make_long_pgn("180+0", site_id="q1")
+    (raw_dir / "cheater_1_alice.pgn").write_text(pgn_blitz, encoding="utf-8")
+
+    speed_counts, high_elo_counts, cell_counts = eng.summarize_existing_pgn_quotas(raw_dir, ("cheater_1_",))
+    assert speed_counts["blitz"] == 1
+    assert cell_counts[("blitz", "1500_1799")] == 1
+
+    # Confirm 01b exits cleanly when queue empties before MAX_SEED_USERS
+    monkeypatch.setattr(m01b, "RAW_DIR", str(raw_dir))
+    monkeypatch.setattr(m01b, "TARGET_CHEATERS", 5)
+    monkeypatch.setattr(m01b, "MAX_SEED_USERS", 10)
+    monkeypatch.setattr(m01b, "fetch_recent_opponents", lambda u, max_games=100: [])
+    cheaters, speed_map = m01b.snowball_cheaters(
+        ["seed_only"], existing_quotas=(speed_counts, high_elo_counts, cell_counts)
+    )
+    assert cheaters == ["alice"]
+    assert speed_map == {}
+
+
+def test_signed_critical_top1_delta_and_grouped_inner_cv(tmp_path):
+    cs = scoring.compute_cross_sectional_score(
+        avg_capped_wp_loss=5.0, avg_capped_cp_loss=30.0, top1_pct=30.0, critical_top1_pct=20.0,
+        robotic_pacing_score=0.0, moves_analyzed=50,
+        exp_capped_wp_loss=5.0, exp_capped_wp_loss_std=5.0,
+        exp_capped_cp_loss=30.0, exp_capped_cp_loss_std=30.0,
+        exp_top1=0.35, exp_top1_std=0.2, exp_critical_top1=0.32,
+    )
+    assert cs["critical_top1_delta"] == pytest.approx(-12.0)
+    assert cs["critical_top1_excess"] == 0.0
+
+    # Verify grouped inner CV keeps a player's Blitz and Rapid profiles together
+    from sklearn.linear_model import LogisticRegression
+    X = pd.DataFrame({"f1": [0.1, 0.2, 1.0, 1.1, 0.0, 0.1, 0.9, 1.2, 0.2, 0.3, 1.3, 1.4]})
+    y = np.array([0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1])
+    groups = np.array(["p0", "p0", "p1", "p1", "p2", "p2", "p3", "p3", "p4", "p4", "p5", "p5"])
+    cal = scoring._fit_nested_calibrated(lambda: LogisticRegression(), X, y, groups_tr=groups)
+    probs = cal.predict_proba(X)[:, 1]
+    assert len(probs) == len(y) and np.all((probs >= 0.0) & (probs <= 1.0))
+
+
+def test_corrupted_joblib_returns_none_with_warning(tmp_path):
+    bad_path = tmp_path / "broken.joblib"
+    bad_path.write_bytes(b"not a valid pickle payload")
+    with pytest.warns(RuntimeWarning, match="Failed to load classifier artifact"):
+        assert scoring.load_classifier_artifact(bad_path) is None
+
+
+def test_self_baseline_4_pillar_pacing_and_dynamic_calibration_note(tmp_path):
+    import json
+    eval_path = tmp_path / "classifier_eval.json"
+    eval_path.write_text(json.dumps({"n_cheater_profiles": 75, "n_control_profiles": 80}), encoding="utf-8")
+    note = scoring.format_ml_calibration_note(eval_path)
+    assert "75 cheaters / 80 controls" in note
+
+    games = pd.DataFrame([
+        {
+            "game_moves": 20, "game_wp_loss": 5.0, "game_capped_wp_loss": 5.0,
+            "game_cp_loss": 30.0, "game_capped_cp_loss": 30.0, "game_top1_pct": 35.0,
+            "game_critical_top1_pct": 30.0, "game_critical_moves": 5,
+            "game_avg_move_time": 4.0, "game_time_cv": 0.45 if i >= 12 else 1.1,
+            "game_time_iqr": 0.3 if i >= 12 else 1.1,
+            "game_fast_recapture": 0.1 if i >= 12 else 0.7,
+            "game_complexity_corr": -0.1 if i >= 12 else 0.25,
+            "exp_cp_loss": 35.0, "exp_cp_loss_std": 25.0,
+            "exp_capped_cp_loss": 30.0, "exp_capped_cp_loss_std": 20.0,
+            "exp_wp_loss": 5.5, "exp_wp_loss_std": 6.0,
+            "exp_capped_wp_loss": 5.0, "exp_capped_wp_loss_std": 5.0,
+            "exp_top1": 0.35, "exp_top1_std": 0.2, "exp_critical_top1": 0.30,
+            "exp_time_cv": 1.1, "exp_time_cv_std": 0.2,
+            "exp_time_iqr": 1.1, "exp_time_iqr_std": 0.25,
+            "exp_fast_recapture": 0.7, "exp_fast_recapture_std": 0.15,
+            "exp_complexity_corr": 0.2, "exp_complexity_corr_std": 0.1,
+        }
+        for i in range(18)
+    ])
+    res = scoring.evaluate_self_baseline(games)
+    assert res["temporal_status"] == "SUFFICIENT_HISTORY"
+    assert res["recent_robotic_pacing"] > res["historical_robotic_pacing"]
+
+
+def test_visualizer_pii_masking_null_cv_and_dynamic_note():
+    m04 = load_src_module("04_visualize_analysis.py", "m04_hardening_test")
+    assert "maskEnabled" in m04.HTML_SHELL and "Game #${idx + 1} (PII masked)" in m04.HTML_SHELL
+    assert "fmtNum(record.time_cv, 3)" in m04.HTML_SHELL
+    assert "fmtNum(r.time_cv, 3)" in m04.HTML_SHELL
+    assert "__ML_CALIBRATION_NOTE__" in m04.HTML_SHELL
+    assert "40 cheaters / 40 controls" not in m04.HTML_SHELL
+
+    df_moves = pd.DataFrame([
+        {
+            "player": "alice", "speed": "blitz", "game_id": "gidA", "wp_loss": 1.0,
+            "top1_match": 1, "is_scorable": 1, "is_critical": 1, "move_number": 9 + i,
+        }
+        for i in range(6)
+    ])
+    df_players = pd.DataFrame([
+        {"player": "alice", "speed": "blitz", "baseline_wp_loss": 5.0, "baseline_top1_pct": 35.0}
+    ])
+    tg_map = m04.build_top_games_map(df_moves, df_players)
+    assert "alice|blitz" in tg_map and tg_map["alice|blitz"][0]["game_id"] == "gidA"
+
 
 

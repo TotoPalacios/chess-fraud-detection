@@ -1,3 +1,4 @@
+import hashlib
 import io
 import math
 import multiprocessing
@@ -44,6 +45,14 @@ def _ensure_src_on_pythonpath():
         os.environ["PYTHONPATH"] = os.pathsep.join([src_str] + parts) if parts else src_str
 
 
+def _position_cache_key(board: chess.Board) -> str:
+    """Return a 4-field transposition-safe FEN key below 80 halfmove plies, else full FEN for 50-move rule accuracy."""
+    fen = board.fen()
+    if board.halfmove_clock < 80:
+        return " ".join(fen.split()[:4])
+    return fen
+
+
 def _open_eval_cache(cache_path: str | Path | None) -> sqlite3.Connection | None:
     """Open or create an optional local SQLite eval cache keyed by (fen, node_limit, multipv)."""
     if not cache_path:
@@ -51,6 +60,7 @@ def _open_eval_cache(cache_path: str | Path | None) -> sqlite3.Connection | None
     p = Path(cache_path)
     p.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(p), timeout=30.0)
+    conn.execute("PRAGMA busy_timeout=30000")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute(
@@ -77,12 +87,22 @@ def _cache_get(
     fen: str,
     node_limit: int,
     multipv: int,
+    *,
+    fallback_fen: str | None = None,
 ) -> tuple[chess.Move | None, int, chess.Move | None, int | None, int] | None:
-    row = conn.execute(
-        "SELECT best_uci, best_cp, second_uci, second_cp, multipv_gap_cp "
-        "FROM eval_cache WHERE fen = ? AND node_limit = ? AND multipv = ?",
-        (fen, int(node_limit), int(multipv)),
-    ).fetchone()
+    if fallback_fen and fallback_fen != fen:
+        row = conn.execute(
+            "SELECT best_uci, best_cp, second_uci, second_cp, multipv_gap_cp "
+            "FROM eval_cache WHERE fen IN (?, ?) AND node_limit = ? AND multipv = ? "
+            "ORDER BY CASE WHEN fen = ? THEN 0 ELSE 1 END LIMIT 1",
+            (fen, fallback_fen, int(node_limit), int(multipv), fen),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT best_uci, best_cp, second_uci, second_cp, multipv_gap_cp "
+            "FROM eval_cache WHERE fen = ? AND node_limit = ? AND multipv = ?",
+            (fen, int(node_limit), int(multipv)),
+        ).fetchone()
     if row is None:
         return None
     best_uci, best_cp, second_uci, second_cp, gap_cp = row
@@ -101,6 +121,8 @@ def _cache_put(
     second_move: chess.Move | None,
     second_cp: int | None,
     multipv_gap_cp: int,
+    *,
+    commit: bool = True,
 ) -> None:
     conn.execute(
         "INSERT OR REPLACE INTO eval_cache "
@@ -117,6 +139,22 @@ def _cache_put(
             int(multipv_gap_cp),
         ),
     )
+    if commit:
+        conn.commit()
+
+
+def _flush_cache_writes(conn: sqlite3.Connection | None, pending_writes: list[tuple]) -> None:
+    """Flush buffered cache rows in one short transaction so no write lock is held during Stockfish search."""
+    if conn is None or not pending_writes:
+        return
+    with conn:
+        conn.executemany(
+            "INSERT OR REPLACE INTO eval_cache "
+            "(fen, node_limit, multipv, best_uci, best_cp, second_uci, second_cp, multipv_gap_cp) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            pending_writes,
+        )
+    pending_writes.clear()
 
 
 # ==============================================================================
@@ -275,18 +313,193 @@ def compute_win_prob_loss(best_cp: float, played_cp: float) -> float:
     return round(max(0.0, min(100.0, loss)), 3)
 
 
+def extract_game_id(game: chess.pgn.Game) -> str:
+    """Extract a collision-free game ID from Lichess/Chess.com headers or fall back to a deterministic SHA-1 hash."""
+    site = str(game.headers.get("Site", "") or "").strip()
+    if site and site not in ("?", "Chess.com"):
+        clean = site.rstrip("/")
+        lower = clean.lower()
+        if "lichess.org/" in lower:
+            parts = [p for p in clean.split("/") if p]
+            if parts and parts[-1].lower() in ("white", "black") and len(parts) >= 2:
+                return parts[-2]
+            if parts:
+                return parts[-1]
+        if "chess.com/" in lower:
+            tail = clean.split("/")[-1].split("?")[0]
+            if tail:
+                return f"chesscom_{tail}"
+        tail = clean.split("/")[-1].split("?")[0]
+        if tail and tail not in ("?", ""):
+            return tail
+    else:
+        link = str(game.headers.get("Link", "") or "").strip()
+        if "chess.com/" in link.lower():
+            tail = link.rstrip("/").split("/")[-1].split("?")[0]
+            if tail:
+                return f"chesscom_{tail}"
+
+    moves_sig = []
+    for idx, mv in enumerate(game.mainline_moves()):
+        if idx >= 12:
+            break
+        moves_sig.append(mv.uci())
+    payload = "|".join([
+        str(game.headers.get("White", "")).strip().lower(),
+        str(game.headers.get("Black", "")).strip().lower(),
+        str(game.headers.get("UTCDate", game.headers.get("Date", ""))).strip(),
+        str(game.headers.get("UTCTime", "")).strip(),
+        str(game.headers.get("Result", "")).strip(),
+        " ".join(moves_sig),
+    ])
+    return f"pgn_{hashlib.sha1(payload.encode('utf-8')).hexdigest()[:12]}"
+
+
+def is_forced_mate_in_k(best_cp: int | float | None, max_mate_moves: int = 2) -> bool:
+    """Return True when best_cp represents a forced mate in at most max_mate_moves."""
+    if best_cp is None:
+        return False
+    return abs(float(best_cp)) >= (10000 - max(0, int(max_mate_moves)) * 100)
+
+
+def classify_eval_state(best_cp: float | None, cutoff_cp: float = CRITICAL_CP_CUTOFF) -> str:
+    """Bucket a position's pre-move eval into 'losing', 'equal', or 'winning'."""
+    if best_cp is None:
+        return "equal"
+    val = float(best_cp)
+    if val < -cutoff_cp:
+        return "losing"
+    if val > cutoff_cp:
+        return "winning"
+    return "equal"
+
+
+def summarize_existing_pgn_quotas(
+    raw_dir: str,
+    prefixes: tuple[str, ...],
+) -> tuple[dict[str, int], dict[str, int], dict[tuple[str, str], int]]:
+    """Scan existing on-disk PGNs to seed (speed, elo_bracket) and 2100+ quota counters before fetching."""
+    speed_counts = {"blitz": 0, "rapid": 0}
+    high_elo_counts = {"blitz": 0, "rapid": 0}
+    cell_counts: dict[tuple[str, str], int] = {}
+    high_brackets = {"2100_2399", "2400_plus"}
+
+    if not os.path.isdir(raw_dir):
+        return speed_counts, high_elo_counts, cell_counts
+
+    for name in sorted(os.listdir(raw_dir)):
+        lower = name.lower()
+        if not lower.endswith(".pgn"):
+            continue
+        matched_prefix = next((p for p in prefixes if lower.startswith(p)), None)
+        if matched_prefix is None:
+            continue
+        target_user = name[len(matched_prefix):-4].lower()
+        filepath = os.path.join(raw_dir, name)
+        per_speed_elos: dict[str, list[int]] = {}
+        try:
+            with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+                while True:
+                    hdrs = chess.pgn.read_headers(f)
+                    if hdrs is None:
+                        break
+                    sp = parse_speed(hdrs.get("TimeControl", ""))
+                    if sp not in VALID_SPEEDS:
+                        continue
+                    w = hdrs.get("White", "").lower()
+                    b = hdrs.get("Black", "").lower()
+                    elo = parse_elo(hdrs.get("WhiteElo")) if target_user == w else (
+                        parse_elo(hdrs.get("BlackElo")) if target_user == b else None
+                    )
+                    if elo is not None:
+                        per_speed_elos.setdefault(sp, []).append(elo)
+        except OSError:
+            continue
+
+        if not per_speed_elos:
+            continue
+        # Assign each existing player to their primary speed present on disk
+        chosen_sp = max(per_speed_elos.items(), key=lambda kv: (len(kv[1]), kv[0]))[0]
+        bracket = get_elo_bracket(max(per_speed_elos[chosen_sp]))
+        speed_counts[chosen_sp] += 1
+        if bracket in high_brackets:
+            high_elo_counts[chosen_sp] += 1
+        cell_counts[(chosen_sp, bracket)] = cell_counts.get((chosen_sp, bracket), 0) + 1
+
+    return speed_counts, high_elo_counts, cell_counts
+
+
+def _score_move_classification(
+    move: chess.Move,
+    best_move: chess.Move | None,
+    best_cp: int,
+    second_move: chess.Move | None,
+    second_cp: int | None,
+    multipv_gap_cp: int,
+) -> dict:
+    """Classify a candidate move consistently for both target-player and baseline evaluation."""
+    is_decided = int(abs(best_cp) > DECIDED_CP_CUTOFF)
+    is_forced = int(multipv_gap_cp > FORCED_GAP_CP)
+    is_scorable = int(not is_decided and not is_forced)
+    is_critical = int(
+        is_scorable
+        and abs(best_cp) <= CRITICAL_CP_CUTOFF
+        and multipv_gap_cp <= CRITICAL_GAP_CP
+    )
+    is_top1 = int(move == best_move)
+    is_top2 = bool(
+        not is_top1
+        and second_move is not None
+        and second_cp is not None
+        and move == second_move
+    )
+    if is_scorable and is_top1:
+        cp_loss_val = 0
+        wp_loss_val = 0.0
+    elif is_scorable and is_top2:
+        cp_loss_val = max(0, min(1000, best_cp - second_cp))
+        wp_loss_val = compute_win_prob_loss(best_cp, second_cp)
+    else:
+        cp_loss_val = None
+        wp_loss_val = None
+
+    return {
+        "is_decided": is_decided,
+        "is_forced": is_forced,
+        "is_scorable": is_scorable,
+        "is_critical": is_critical,
+        "is_top1": is_top1,
+        "is_top2": is_top2,
+        "cp_loss": cp_loss_val,
+        "wp_loss": wp_loss_val,
+    }
+
+
 def _analyze_position_full(
     board: chess.Board,
     engine,
     node_limit: int = NODE_LIMIT,
     multipv: int = MULTIPV,
     eval_cache: sqlite3.Connection | None = None,
+    *,
+    pending_writes: list[tuple] | None = None,
+    mem_cache: dict[tuple[str, int, int], tuple] | None = None,
 ) -> tuple[chess.Move | None, int, chess.Move | None, int | None, int, dict | None]:
-    """Run Stockfish MultiPV analysis (with optional SQLite cache) returning #1 and #2 moves/scores."""
-    fen = board.fen() if eval_cache is not None else None
-    if eval_cache is not None and fen is not None:
-        cached = _cache_get(eval_cache, fen, node_limit, multipv)
+    """Run Stockfish MultiPV analysis with transposition-safe SQLite lookup and optional write buffering."""
+    use_cache = eval_cache is not None or mem_cache is not None
+    cache_key = _position_cache_key(board) if use_cache else None
+    full_fen = board.fen() if use_cache else None
+    mem_key = (cache_key, int(node_limit), int(multipv)) if cache_key is not None else None
+
+    if mem_cache is not None and mem_key in mem_cache:
+        best_move, best_cp, second_move, second_cp, multipv_gap_cp = mem_cache[mem_key]
+        return best_move, best_cp, second_move, second_cp, multipv_gap_cp, None
+
+    if eval_cache is not None and cache_key is not None:
+        cached = _cache_get(eval_cache, cache_key, node_limit, multipv, fallback_fen=full_fen)
         if cached is not None:
+            if mem_cache is not None:
+                mem_cache[mem_key] = cached
             best_move, best_cp, second_move, second_cp, multipv_gap_cp = cached
             return best_move, best_cp, second_move, second_cp, multipv_gap_cp, None
 
@@ -312,8 +525,24 @@ def _analyze_position_full(
         second_cp = None
         multipv_gap_cp = 10000
 
-    if eval_cache is not None and fen is not None:
-        _cache_put(eval_cache, fen, node_limit, multipv, best_move, best_cp, second_move, second_cp, multipv_gap_cp)
+    if mem_cache is not None and mem_key is not None:
+        mem_cache[mem_key] = (best_move, best_cp, second_move, second_cp, multipv_gap_cp)
+
+    if eval_cache is not None and cache_key is not None:
+        row_tuple = (
+            cache_key,
+            int(node_limit),
+            int(multipv),
+            best_move.uci() if best_move is not None else None,
+            int(best_cp),
+            second_move.uci() if second_move is not None else None,
+            int(second_cp) if second_cp is not None else None,
+            int(multipv_gap_cp),
+        )
+        if pending_writes is not None:
+            pending_writes.append(row_tuple)
+        else:
+            _cache_put(eval_cache, cache_key, node_limit, multipv, best_move, best_cp, second_move, second_cp, multipv_gap_cp, commit=True)
 
     return best_move, best_cp, second_move, second_cp, multipv_gap_cp, primary
 
@@ -342,6 +571,8 @@ def resolve_pending_move(
     *,
     eval_cache: sqlite3.Connection | None = None,
     post_cp_pov_turn: int | None = None,
+    pending_writes: list[tuple] | None = None,
+    mem_cache: dict[tuple[str, int, int], tuple] | None = None,
 ) -> dict:
     """Resolve cp_loss and wp_loss for a pending non-top1/non-top2 scorable move on the post-move board."""
     if board.is_checkmate():
@@ -354,7 +585,8 @@ def resolve_pending_move(
         played_cp = post_cp_pov_turn if board.turn == pending_turn else -post_cp_pov_turn
     else:
         _, turn_cp, _, _, _, _ = _analyze_position_full(
-            board, engine, node_limit=node_limit, multipv=1, eval_cache=eval_cache
+            board, engine, node_limit=node_limit, multipv=1, eval_cache=eval_cache,
+            pending_writes=pending_writes, mem_cache=mem_cache,
         )
         played_cp = turn_cp if board.turn == pending_turn else -turn_cp
 
@@ -401,7 +633,7 @@ def evaluate_target_player_game(
     if speed not in VALID_SPEEDS:
         return []
 
-    game_id = game.headers.get("Site", "").split("/")[-1]
+    game_id = extract_game_id(game)
     increment = parse_increment(time_control)
     date_played = game.headers.get("UTCDate", "")
     utc_time = game.headers.get("UTCTime", "")
@@ -411,6 +643,8 @@ def evaluate_target_player_game(
     prev_move_to_sq = None
     ply = 0
     pending_move = None
+    pending_writes: list[tuple] = []
+    mem_cache: dict[tuple[str, int, int], tuple] = {}
     rows = []
 
     for node in game.mainline():
@@ -422,7 +656,8 @@ def evaluate_target_player_game(
         if pending_move is not None:
             rows.append(
                 resolve_pending_move(
-                    pending_move, target_color, board, engine, node_limit, eval_cache=eval_cache
+                    pending_move, target_color, board, engine, node_limit,
+                    eval_cache=eval_cache, pending_writes=pending_writes, mem_cache=mem_cache,
                 )
             )
             pending_move = None
@@ -472,34 +707,10 @@ def evaluate_target_player_game(
                     })
                 else:
                     best_move, best_cp, second_move, second_cp, multipv_gap_cp, _ = _analyze_position_full(
-                        board, engine, node_limit=node_limit, multipv=multipv, eval_cache=eval_cache
+                        board, engine, node_limit=node_limit, multipv=multipv,
+                        eval_cache=eval_cache, pending_writes=pending_writes, mem_cache=mem_cache,
                     )
-                    is_decided = int(abs(best_cp) > DECIDED_CP_CUTOFF)
-                    is_forced = int(multipv_gap_cp > FORCED_GAP_CP)
-                    is_scorable = int(not is_decided and not is_forced)
-                    is_critical = int(
-                        is_scorable
-                        and abs(best_cp) <= CRITICAL_CP_CUTOFF
-                        and multipv_gap_cp <= CRITICAL_GAP_CP
-                    )
-                    is_top1 = int(move == best_move)
-                    is_top2 = bool(
-                        not is_top1
-                        and second_move is not None
-                        and second_cp is not None
-                        and move == second_move
-                    )
-
-                    if is_scorable and is_top1:
-                        cp_loss_val = 0
-                        wp_loss_val = 0.0
-                    elif is_scorable and is_top2:
-                        # Reuse Stockfish MultiPV #2 evaluation directly, skipping the post-move search
-                        cp_loss_val = max(0, min(1000, best_cp - second_cp))
-                        wp_loss_val = compute_win_prob_loss(best_cp, second_cp)
-                    else:
-                        cp_loss_val = None
-                        wp_loss_val = None
+                    cls = _score_move_classification(move, best_move, best_cp, second_move, second_cp, multipv_gap_cp)
 
                     record = {
                         "game_id": game_id,
@@ -520,18 +731,18 @@ def evaluate_target_player_game(
                         "best_cp": best_cp,
                         "second_cp": second_cp,
                         "multipv_gap_cp": multipv_gap_cp,
-                        "cp_loss": cp_loss_val,
-                        "wp_loss": wp_loss_val,
-                        "top1_match": is_top1 if is_scorable else None,
-                        "is_decided": is_decided,
-                        "is_forced": is_forced,
-                        "is_scorable": is_scorable,
-                        "is_critical": is_critical,
+                        "cp_loss": cls["cp_loss"],
+                        "wp_loss": cls["wp_loss"],
+                        "top1_match": cls["is_top1"] if cls["is_scorable"] else None,
+                        "is_decided": cls["is_decided"],
+                        "is_forced": cls["is_forced"],
+                        "is_scorable": cls["is_scorable"],
+                        "is_critical": cls["is_critical"],
                         "is_recapture": is_recapture,
                         "is_time_scramble": is_time_scramble,
                     }
 
-                    if is_scorable and not is_top1 and not is_top2:
+                    if cls["is_scorable"] and not cls["is_top1"] and not cls["is_top2"]:
                         pending_move = record
                     else:
                         rows.append(record)
@@ -545,13 +756,12 @@ def evaluate_target_player_game(
     if pending_move is not None:
         rows.append(
             resolve_pending_move(
-                pending_move, target_color, board, engine, node_limit, eval_cache=eval_cache
+                pending_move, target_color, board, engine, node_limit,
+                eval_cache=eval_cache, pending_writes=pending_writes, mem_cache=mem_cache,
             )
         )
 
-    if eval_cache is not None:
-        eval_cache.commit()
-
+    _flush_cache_writes(eval_cache, pending_writes)
     return rows
 
 
@@ -591,6 +801,8 @@ def evaluate_baseline_game(
     ply = 0
     pending_move = None
     pending_turn = None
+    pending_writes: list[tuple] = []
+    mem_cache: dict[tuple[str, int, int], tuple] = {}
     game_rows = []
 
     for node in game.mainline():
@@ -609,7 +821,8 @@ def evaluate_baseline_game(
             if need_resolve:
                 game_rows.append(
                     resolve_pending_move(
-                        pending_move, pending_turn, board, engine, node_limit, eval_cache=eval_cache
+                        pending_move, pending_turn, board, engine, node_limit,
+                        eval_cache=eval_cache, pending_writes=pending_writes, mem_cache=mem_cache,
                     )
                 )
                 pending_move = None
@@ -640,7 +853,8 @@ def evaluate_baseline_game(
             # Single-pass reuse: MultiPV=2 when recording current move, MultiPV=1 if only resolving pending
             mpv = multipv if need_record else 1
             best_move, curr_best_cp, second_move, second_cp, multipv_gap_cp, primary_info = _analyze_position_full(
-                board, engine, node_limit=node_limit, multipv=mpv, eval_cache=eval_cache
+                board, engine, node_limit=node_limit, multipv=mpv,
+                eval_cache=eval_cache, pending_writes=pending_writes, mem_cache=mem_cache,
             )
 
             if need_resolve:
@@ -654,42 +868,20 @@ def evaluate_baseline_game(
                         info=primary_info,
                         eval_cache=eval_cache,
                         post_cp_pov_turn=curr_best_cp,
+                        pending_writes=pending_writes,
+                        mem_cache=mem_cache,
                     )
                 )
                 pending_move = None
                 pending_turn = None
 
             if need_record:
-                is_decided = int(abs(curr_best_cp) > DECIDED_CP_CUTOFF)
-                is_forced = int(multipv_gap_cp > FORCED_GAP_CP)
-                is_scorable = int(not is_decided and not is_forced)
-                is_critical = int(
-                    is_scorable
-                    and abs(curr_best_cp) <= CRITICAL_CP_CUTOFF
-                    and multipv_gap_cp <= CRITICAL_GAP_CP
-                )
-                is_top1 = int(move == best_move)
-                is_top2 = bool(
-                    not is_top1
-                    and second_move is not None
-                    and second_cp is not None
-                    and move == second_move
-                )
+                cls = _score_move_classification(move, best_move, curr_best_cp, second_move, second_cp, multipv_gap_cp)
                 is_recapture = int(
                     board.is_capture(move)
                     and prev_move_to_sq is not None
                     and move.to_square == prev_move_to_sq
                 )
-
-                if is_scorable and is_top1:
-                    cp_loss_val = 0
-                    wp_loss_val = 0.0
-                elif is_scorable and is_top2:
-                    cp_loss_val = max(0, min(1000, curr_best_cp - second_cp))
-                    wp_loss_val = compute_win_prob_loss(curr_best_cp, second_cp)
-                else:
-                    cp_loss_val = None
-                    wp_loss_val = None
 
                 rec = {
                     "player": players[turn],
@@ -699,15 +891,15 @@ def evaluate_baseline_game(
                     "move_time": move_time,
                     "multipv_gap_cp": multipv_gap_cp,
                     "best_cp": curr_best_cp,
-                    "cp_loss": cp_loss_val,
-                    "wp_loss": wp_loss_val,
-                    "top1_match": is_top1 if is_scorable else None,
-                    "is_scorable": is_scorable,
-                    "is_critical": is_critical,
+                    "cp_loss": cls["cp_loss"],
+                    "wp_loss": cls["wp_loss"],
+                    "top1_match": cls["is_top1"] if cls["is_scorable"] else None,
+                    "is_scorable": cls["is_scorable"],
+                    "is_critical": cls["is_critical"],
                     "is_recapture": is_recapture,
                     "is_time_scramble": int(clk < TIME_SCRAMBLE_CLOCK_SEC),
                 }
-                if is_scorable and not is_top1 and not is_top2:
+                if cls["is_scorable"] and not cls["is_top1"] and not cls["is_top2"]:
                     pending_move = rec
                     pending_turn = turn
                 else:
@@ -720,13 +912,12 @@ def evaluate_baseline_game(
     if pending_move is not None:
         game_rows.append(
             resolve_pending_move(
-                pending_move, pending_turn, board, engine, node_limit, info=None, eval_cache=eval_cache
+                pending_move, pending_turn, board, engine, node_limit,
+                info=None, eval_cache=eval_cache, pending_writes=pending_writes, mem_cache=mem_cache,
             )
         )
 
-    if eval_cache is not None:
-        eval_cache.commit()
-
+    _flush_cache_writes(eval_cache, pending_writes)
     return game_rows
 
 
@@ -738,7 +929,7 @@ def analyze_pgn_file(
     filepath: str,
     engine,
     *,
-    max_games_per_file: int = 15,
+    max_games_per_file: int = 30,
     skip_game_ids: set[str] | None = None,
     node_limit: int = NODE_LIMIT,
     multipv: int = MULTIPV,
@@ -768,7 +959,7 @@ def analyze_pgn_file(
 
             api_order = games_seen
             games_seen += 1
-            game_id = game.headers.get("Site", "").split("/")[-1]
+            game_id = extract_game_id(game)
             if game_id and game_id in skip_ids:
                 continue
 
@@ -910,16 +1101,17 @@ def evaluate_pgn_files_parallel(
     filepaths: list[str],
     stockfish_path: str,
     *,
-    max_games_per_file: int = 15,
+    max_games_per_file: int = 30,
     skip_game_ids_by_player: dict[str, set[str]] | None = None,
     node_limit: int = NODE_LIMIT,
     multipv: int = MULTIPV,
     opening_ply: int = OPENING_PLY_CUTOFF,
     workers: int = DEFAULT_WORKERS,
+    files_per_batch: int = 5,
     progress_callback=None,
     eval_cache_path: str | Path | None = None,
 ) -> list[dict]:
-    """Evaluate multiple PGN files concurrently using N persistent (Threads=1, Hash=64) Stockfish workers."""
+    """Evaluate multiple PGN files concurrently using N deterministic (Threads=1, Hash=64) Stockfish workers."""
     if not filepaths:
         return []
 
@@ -967,18 +1159,15 @@ def evaluate_pgn_files_parallel(
         if init_conn is not None:
             init_conn.close()
 
-    # Round-robin shard across eff_workers so each worker reuses exactly 1 persistent Stockfish process
-    shards: list[list[tuple]] = [[] for _ in range(eff_workers)]
-    for idx, item in enumerate(file_items):
-        shards[idx % eff_workers].append(item)
+    # shortcut: bounded batches (~5 files) trade ~40ms engine spawn/batch for smooth tqdm updates without atexit deadlock
+    batch_sz = max(1, int(files_per_batch))
     tasks = [
-        (shard, stockfish_path, node_limit, multipv, opening_ply, cache_str)
-        for shard in shards
-        if shard
+        (file_items[i:i + batch_sz], stockfish_path, node_limit, multipv, opening_ply, cache_str)
+        for i in range(0, len(file_items), batch_sz)
     ]
 
     with ProcessPoolExecutor(
-        max_workers=len(tasks),
+        max_workers=min(eff_workers, len(tasks)),
         mp_context=multiprocessing.get_context("spawn"),
     ) as pool:
         futures = [pool.submit(_worker_analyze_pgn_batch, task) for task in tasks]
@@ -1013,14 +1202,14 @@ def evaluate_player_pgn_parallel(
     for g_text in raw_games:
         if len(eligible) >= max_games:
             break
-        game = chess.pgn.read_game(io.StringIO(g_text))
-        if game is None:
+        hdrs = chess.pgn.read_headers(io.StringIO(g_text))
+        if hdrs is None:
             continue
-        w = game.headers.get("White", "").lower()
-        b = game.headers.get("Black", "").lower()
+        w = hdrs.get("White", "").lower()
+        b = hdrs.get("Black", "").lower()
         if target_lower != w and target_lower != b:
             continue
-        if parse_speed(game.headers.get("TimeControl", "")) not in VALID_SPEEDS:
+        if parse_speed(hdrs.get("TimeControl", "")) not in VALID_SPEEDS:
             continue
         eligible.append((len(eligible), g_text))
 
@@ -1099,7 +1288,7 @@ def evaluate_baseline_games_parallel(
     progress_callback=None,
     eval_cache_path: str | Path | None = None,
 ) -> list[dict]:
-    """Evaluate baseline PGN games across N persistent deterministic Stockfish workers."""
+    """Evaluate baseline PGN games across N deterministic Stockfish workers with streaming chunk progress."""
     all_games: list[tuple[str, str]] = []
     for speed, game_texts in speed_to_game_texts.items():
         for g_text in game_texts:
@@ -1111,6 +1300,7 @@ def evaluate_baseline_games_parallel(
     eff_workers = max(1, min(int(workers), len(all_games)))
     cache_str = str(eval_cache_path) if eval_cache_path else None
     all_rows = []
+    eff_chunk = max(1, int(chunk_size))
 
     if eff_workers == 1:
         engine = chess.engine.SimpleEngine.popen_uci(stockfish_path)
@@ -1132,8 +1322,8 @@ def evaluate_baseline_games_parallel(
                             eval_cache=eval_cache,
                         )
                     )
-                if progress_callback is not None and (idx % chunk_size == 0 or idx == len(all_games)):
-                    progress_callback(chunk_size if idx % chunk_size == 0 else (idx % chunk_size))
+                if progress_callback is not None and (idx % eff_chunk == 0 or idx == len(all_games)):
+                    progress_callback(eff_chunk if idx % eff_chunk == 0 else (idx % eff_chunk))
         finally:
             if eval_cache is not None:
                 eval_cache.commit()
@@ -1147,17 +1337,14 @@ def evaluate_baseline_games_parallel(
         if init_conn is not None:
             init_conn.close()
 
-    shards: list[list[tuple[str, str]]] = [[] for _ in range(eff_workers)]
-    for idx, item in enumerate(all_games):
-        shards[idx % eff_workers].append(item)
+    # shortcut: chunked submission honors chunk_size for live tqdm updates without non-daemon thread atexit deadlock
     tasks = [
-        (shard, stockfish_path, min_elo, node_limit, multipv, opening_ply, cache_str)
-        for shard in shards
-        if shard
+        (all_games[i:i + eff_chunk], stockfish_path, min_elo, node_limit, multipv, opening_ply, cache_str)
+        for i in range(0, len(all_games), eff_chunk)
     ]
 
     with ProcessPoolExecutor(
-        max_workers=len(tasks),
+        max_workers=min(eff_workers, len(tasks)),
         mp_context=multiprocessing.get_context("spawn"),
     ) as pool:
         futures = [pool.submit(_worker_evaluate_baseline_chunk, task) for task in tasks]

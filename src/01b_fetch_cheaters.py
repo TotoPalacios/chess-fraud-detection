@@ -7,6 +7,7 @@ import glob
 import json
 from collections import deque
 from pathlib import Path
+from urllib.parse import quote
 from tqdm import tqdm
 
 _SRC_DIR = str(Path(__file__).resolve().parent)
@@ -14,7 +15,7 @@ if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
 from chess_fairplay.config import DATA_RAW_DIR, load_lichess_token
-from chess_fairplay.engine import get_elo_bracket
+from chess_fairplay.engine import get_elo_bracket, summarize_existing_pgn_quotas
 from chess_fairplay.lichess_client import API_BASE, LichessClient, tqdm_spinner
 
 RAW_DIR = str(DATA_RAW_DIR)
@@ -71,8 +72,9 @@ def get_seed_users() -> list[str]:
 # ------------------------------------------------------------------------------
 def fetch_recent_opponents(username: str, max_games: int = 100) -> list[str]:
     """Fetch opponent usernames from a player's last N games (lightweight NDJSON)."""
+    safe_user = quote(username.strip().lower(), safe="")
     resp = CLIENT.get(
-        f"{API_BASE}/games/user/{username.lower()}",
+        f"{API_BASE}/games/user/{safe_user}",
         params={
             "max": max_games,
             "perfType": "blitz,rapid",
@@ -103,6 +105,25 @@ def fetch_recent_opponents(username: str, max_games: int = 100) -> list[str]:
                 opponents.add(opp_name)
 
     return list(opponents)
+
+
+def fetch_high_elo_seeds() -> list[str]:
+    """Fetch top-200 Blitz/Rapid leaderboard usernames so snowball crawling reaches the 2100+ opponent pool."""
+    users = []
+    seen = set()
+    for sp in ("blitz", "rapid"):
+        resp = CLIENT.get(f"{API_BASE}/player/top/200/{sp}", headers={"Accept": "application/json"})
+        if resp is None or resp.status_code != 200:
+            continue
+        try:
+            for item in resp.json().get("users", []):
+                uname = item.get("username")
+                if uname and uname.lower() not in seen:
+                    seen.add(uname.lower())
+                    users.append(uname)
+        except (ValueError, AttributeError):
+            continue
+    return users
 
 
 def filter_tos_profiles(profiles: list[dict]) -> list[dict]:
@@ -156,7 +177,10 @@ def _assign_cheater_speed(
 # ------------------------------------------------------------------------------
 # 3. SNOWBALL CRAWLER
 # ------------------------------------------------------------------------------
-def snowball_cheaters(seed_users: list[str]) -> tuple[list[str], dict[str, str]]:
+def snowball_cheaters(
+    seed_users: list[str],
+    existing_quotas: tuple[dict[str, int], dict[str, int], dict[tuple[str, str], int]] | None = None,
+) -> tuple[list[str], dict[str, str]]:
     """Crawl opponents in waves and batch-check profiles until matched speed/Elo quotas are filled."""
     queue = deque(seed_users)
     crawled = set()
@@ -165,9 +189,13 @@ def snowball_cheaters(seed_users: list[str]) -> tuple[list[str], dict[str, str]]
     cheaters = []
     cheaters_lower = set()
     cheater_speed_map: dict[str, str] = {}
-    speed_counts = {"blitz": 0, "rapid": 0}
-    high_elo_counts = {"blitz": 0, "rapid": 0}
-    cell_counts: dict[tuple[str, str], int] = {}
+
+    if existing_quotas is None:
+        existing_quotas = summarize_existing_pgn_quotas(RAW_DIR, ("cheater_1_",))
+    sp_c, hi_c, cell_c = existing_quotas
+    speed_counts = {"blitz": int(sp_c.get("blitz", 0)), "rapid": int(sp_c.get("rapid", 0))}
+    high_elo_counts = {"blitz": int(hi_c.get("blitz", 0)), "rapid": int(hi_c.get("rapid", 0))}
+    cell_counts: dict[tuple[str, str], int] = dict(cell_c)
 
     for existing in glob.glob(os.path.join(RAW_DIR, "cheater_1_*.pgn")):
         uname = os.path.basename(existing)[len("cheater_1_"):-4]
@@ -179,7 +207,10 @@ def snowball_cheaters(seed_users: list[str]) -> tuple[list[str], dict[str, str]]
         print(f"[*] Already have {len(cheaters)}/{TARGET_CHEATERS} cheater_1 on disk. Skipping snowball search.")
         return cheaters, cheater_speed_map
 
-    print(f"[*] Starting snowball search from {len(seed_users)} seed players (already have {len(cheaters)} cheater_1)...")
+    print(
+        f"[*] Starting snowball search from {len(seed_users)} seed players "
+        f"(existing={len(cheaters)}, speed={speed_counts}, high_elo={high_elo_counts})..."
+    )
 
     def _consume_batch(batch: list[str]):
         profiles = filter_tos_profiles(CLIENT.fetch_users_batch(batch, show_progress=False))
@@ -203,24 +234,27 @@ def snowball_cheaters(seed_users: list[str]) -> tuple[list[str], dict[str, str]]
             queue.appendleft(uname)
             tqdm.write(f"    [CHEATER_1] {uname} ({sp}/{bracket}, {len(cheaters)}/{TARGET_CHEATERS})")
 
-    for _ in tqdm_spinner(range(MAX_SEED_USERS), desc="Snowball crawling"):
-        if len(cheaters) >= TARGET_CHEATERS or not queue:
-            break
+    pbar = tqdm(total=MAX_SEED_USERS, desc="Snowball crawling", unit="seed")
+    try:
+        while len(crawled) < MAX_SEED_USERS and queue and len(cheaters) < TARGET_CHEATERS:
+            current_user = queue.popleft()
+            key = current_user.lower()
+            if key in crawled:
+                continue
+            crawled.add(key)
+            pbar.update(1)
 
-        current_user = queue.popleft()
-        if current_user.lower() in crawled:
-            continue
-        crawled.add(current_user.lower())
+            for opp in fetch_recent_opponents(current_user, max_games=100):
+                if opp.lower() not in checked_profiles:
+                    checked_profiles.add(opp.lower())
+                    pending_batch.append(opp)
 
-        for opp in fetch_recent_opponents(current_user, max_games=100):
-            if opp.lower() not in checked_profiles:
-                checked_profiles.add(opp.lower())
-                pending_batch.append(opp)
-
-        while len(pending_batch) >= 300 and len(cheaters) < TARGET_CHEATERS:
-            batch = pending_batch[:300]
-            pending_batch = pending_batch[300:]
-            _consume_batch(batch)
+            while len(pending_batch) >= 300 and len(cheaters) < TARGET_CHEATERS:
+                batch = pending_batch[:300]
+                pending_batch = pending_batch[300:]
+                _consume_batch(batch)
+    finally:
+        pbar.close()
 
     if pending_batch and len(cheaters) < TARGET_CHEATERS:
         for i in range(0, len(pending_batch), 300):
@@ -281,11 +315,25 @@ def main(argv: list[str] | None = None):
     print("[+] LICHESS_TOKEN loaded from .env/env." if LICHESS_TOKEN else "[!] Warning: LICHESS_TOKEN not set.")
 
     seeds = get_seed_users()
+    if MIN_HIGH_ELO_PER_SPEED > 0:
+        hi_seeds = fetch_high_elo_seeds()
+        seen_s = {s.lower() for s in seeds}
+        hi_new = [u for u in hi_seeds if u.lower() not in seen_s]
+        if hi_new:
+            # Interleave strong seeds at the front so 2100+ opponent pools get crawled immediately
+            merged = []
+            for a, b in zip(hi_new, seeds):
+                merged.extend([a, b])
+            tail = hi_new[len(seeds):] if len(hi_new) > len(seeds) else seeds[len(hi_new):]
+            merged.extend(tail)
+            seeds = merged
+            print(f"[+] Interleaved {len(hi_new)} leaderboard seeds for 2100+/2400+ cheater discovery.")
     if not seeds:
         print("[!] No seed players found in data/raw/. Run 01a_fetch_suspects.py first.")
         return
 
-    cheaters, cheater_speed_map = snowball_cheaters(seeds)
+    existing_quotas = summarize_existing_pgn_quotas(RAW_DIR, ("cheater_1_",))
+    cheaters, cheater_speed_map = snowball_cheaters(seeds, existing_quotas=existing_quotas)
     print(f"\n[*] Total confirmed banned accounts collected: {len(cheaters)}")
 
     if cheaters:

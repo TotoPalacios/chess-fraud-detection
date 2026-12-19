@@ -289,26 +289,39 @@ def test_multipv2_match_skips_post_move_search():
 
 
 def test_sqlite_eval_cache_parity_and_hit(tmp_path):
-    sf_path = config.resolve_stockfish_path()
     game = _build_two_move_scorable_game()
     cache_path = tmp_path / "eval_cache.sqlite"
 
-    sf = chess.engine.SimpleEngine.popen_uci(sf_path)
-    sf.configure({"Threads": config.WORKER_THREADS, "Hash": config.WORKER_HASH_MB})
+    class DeterministicMultiPVMock:
+        def __init__(self):
+            self.calls = 0
+
+        def analyse(self, board, limit, multipv=1):
+            self.calls += 1
+            legal = list(board.legal_moves)
+            if multipv > 1:
+                return [
+                    {"score": chess.engine.PovScore(chess.engine.Cp(70), board.turn), "pv": [legal[0]]},
+                    {"score": chess.engine.PovScore(chess.engine.Cp(25), board.turn), "pv": [legal[1]]},
+                ]
+            return {"score": chess.engine.PovScore(chess.engine.Cp(-15), board.turn), "pv": [legal[0]]}
+
+    mock1 = DeterministicMultiPVMock()
+    uncached_rows = eng.evaluate_target_player_game(
+        game, target_user="alice", group="control_0", is_cheater=0, engine=mock1, node_limit=1000
+    )
+
+    conn = eng._open_eval_cache(cache_path)
     try:
-        uncached_rows = eng.evaluate_target_player_game(
-            game, target_user="alice", group="control_0", is_cheater=0, engine=sf, node_limit=1000
+        mock2 = DeterministicMultiPVMock()
+        populated_rows = eng.evaluate_target_player_game(
+            game, target_user="alice", group="control_0", is_cheater=0, engine=mock2, node_limit=1000, eval_cache=conn
         )
-        sf.configure({"Clear Hash": None})
-        conn = eng._open_eval_cache(cache_path)
-        try:
-            populated_rows = eng.evaluate_target_player_game(
-                game, target_user="alice", group="control_0", is_cheater=0, engine=sf, node_limit=1000, eval_cache=conn
-            )
-        finally:
-            conn.close()
+        timeout_row = conn.execute("PRAGMA busy_timeout").fetchone()
+        assert timeout_row is not None and timeout_row[0] >= 30000
+        assert not conn.in_transaction
     finally:
-        sf.quit()
+        conn.close()
 
     class FailOnCallEngine:
         def analyse(self, *args, **kwargs):
@@ -325,4 +338,110 @@ def test_sqlite_eval_cache_parity_and_hit(tmp_path):
     assert len(uncached_rows) == len(populated_rows) == len(cached_rows) == 2
     assert populated_rows == uncached_rows
     assert cached_rows == uncached_rows
+
+
+def test_sqlite_no_write_lock_during_search_and_4field_fen_transposition(tmp_path):
+    cache_path = tmp_path / "wal_lock.sqlite"
+    conn = eng._open_eval_cache(cache_path)
+    reader = eng._open_eval_cache(cache_path)
+    try:
+        lock_observed = []
+
+        class LockCheckingEngine:
+            def analyse(self, board, limit, multipv=1):
+                lock_observed.append(conn.in_transaction)
+                # Confirm second writer connection is NOT blocked during engine.analyse
+                with reader:
+                    eng._cache_put(reader, "probe", 100, 1, None, 0, None, None, 0, commit=False)
+                legal = list(board.legal_moves)
+                if multipv > 1:
+                    return [
+                        {"score": chess.engine.PovScore(chess.engine.Cp(40), board.turn), "pv": [legal[0]]},
+                        {"score": chess.engine.PovScore(chess.engine.Cp(10), board.turn), "pv": [legal[1]]},
+                    ]
+                return {"score": chess.engine.PovScore(chess.engine.Cp(-5), board.turn), "pv": [legal[0]]}
+
+        game = _build_two_move_scorable_game()
+        eng.evaluate_target_player_game(
+            game, target_user="alice", group="control_0", is_cheater=0, engine=LockCheckingEngine(), node_limit=1000, eval_cache=conn
+        )
+        assert lock_observed and all(v is False for v in lock_observed)
+
+        # 4-field transposition key ignores halfmove/fullmove when halfmove_clock < 80
+        b1 = chess.Board()
+        b1.halfmove_clock = 0
+        b1.fullmove_number = 5
+        b2 = b1.copy()
+        b2.halfmove_clock = 12
+        b2.fullmove_number = 25
+        assert eng._position_cache_key(b1) == eng._position_cache_key(b2)
+        assert len(eng._position_cache_key(b1).split()) == 4
+
+        # Full FEN preserved once halfmove_clock >= 80 (near 50-move draw boundary)
+        b3 = b1.copy()
+        b3.halfmove_clock = 84
+        assert eng._position_cache_key(b3) == b3.fen()
+        assert len(eng._position_cache_key(b3).split()) == 6
+    finally:
+        reader.close()
+        conn.close()
+
+
+def test_extract_game_id_hashes_non_lichess_and_deduplicates_correctly():
+    import io
+    import chess.pgn
+
+    lichess_pgn = '[Site "https://lichess.org/AbCdEfGh/white"]\n[White "a"]\n[Black "b"]\n\n1. e4 e5 *'
+    cc_pgn = '[Site "Chess.com"]\n[Link "https://www.chess.com/game/live/123456789"]\n[White "a"]\n[Black "b"]\n\n1. e4 e5 *'
+    missing1 = '[Site "?"]\n[White "alice"]\n[Black "bob"]\n[Date "2026.01.01"]\n\n1. e4 e5 *'
+    missing2 = '[Site "?"]\n[White "alice"]\n[Black "bob"]\n[Date "2026.01.02"]\n\n1. d4 d5 *'
+
+    g_li = chess.pgn.read_game(io.StringIO(lichess_pgn))
+    g_cc = chess.pgn.read_game(io.StringIO(cc_pgn))
+    g_m1 = chess.pgn.read_game(io.StringIO(missing1))
+    g_m2 = chess.pgn.read_game(io.StringIO(missing2))
+
+    assert eng.extract_game_id(g_li) == "AbCdEfGh"
+    assert eng.extract_game_id(g_cc) == "chesscom_123456789"
+    id1 = eng.extract_game_id(g_m1)
+    id2 = eng.extract_game_id(g_m2)
+    assert id1.startswith("pgn_") and id2.startswith("pgn_") and id1 != id2
+    assert id1 == eng.extract_game_id(chess.pgn.read_game(io.StringIO(missing1)))
+
+
+def test_lichess_client_fails_fast_on_4xx_and_quotes_usernames(monkeypatch):
+    import requests
+    from chess_fairplay.lichess_client import LichessClient
+
+    calls = []
+
+    class FakeResp:
+        def __init__(self, status_code, text=""):
+            self.status_code = status_code
+            self.text = text
+            self.headers = {}
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                err = requests.HTTPError(f"HTTP {self.status_code}")
+                err.response = self
+                raise err
+
+    def fake_request(self, method, url, **kwargs):
+        calls.append(url)
+        return FakeResp(403, "Forbidden")
+
+    client = LichessClient(min_interval=0.0, max_retries=5)
+    monkeypatch.setattr(client.session, "request", fake_request.__get__(client.session, type(client.session)))
+    with pytest.raises(requests.HTTPError):
+        client.fetch_user_pgn("user/name?x=1", max_games=5)
+    assert len(calls) == 1
+    assert "user%2Fname%3Fx%3D1" in calls[0]
+
+    calls.clear()
+    res = client.fetch_rating_history("Alice Bob")
+    assert res == []
+    assert len(calls) == 1
+    assert "Alice%20Bob" in calls[0]
+
 
