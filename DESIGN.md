@@ -121,3 +121,19 @@ Screenshot:  Cheat Meter desktop hero at 1440px: condensed headline "HOW COMMON 
 
 - *Would a generic model land here?* A generic model produces rounded dark-blue SaaS KPI cards with purple gradients and `Inter` at uniform sizes.
 - *What we changed to break out:* Condensed uppercase display type (`Barlow Condensed`) at `4.9rem` paired with matte obsidian `#0E0E0E`, sharp `4px/8px` hairline geometry, bespoke inline SVG pawn pictogram grids (`38` and `39` individual silhouettes) and glowing `95%` donut gauge, hairline-divided official platform ledger, and a true warm-paper archival light mode.
+
+## Inline SVG Chess Sprite System
+
+All icons and chess pieces live in a single inline `<svg>` `<defs>` sprite sheet at the top of `web/index.html` (zero external icon CDNs, offline `file://` safe, styled via `currentColor` + `--signal` + `--text-muted`):
+
+- **6-Piece Editorial Chess Set (`viewBox="0 0 24 30"`):** `#sprite-king`, `#sprite-queen`, `#sprite-rook`, `#sprite-bishop`, `#sprite-knight`, `#sprite-pawn`.
+- **Brand & Forensic UI Sprites (`viewBox="0 0 24 24"`):** `#sprite-brand` (28x28), `#sprite-search-square`, `#sprite-clock-dial`, `#sprite-verdict-seal`, `#sprite-scan-radar`, `#sprite-shield-check`, `#sprite-warning-flag`, `#sprite-download-csv`, `#sprite-copy-link`, `#sprite-filter-sliders`, `#sprite-reset-rotate`, `#sprite-keyboard-cue`, `#sprite-spike-flame`, `#sprite-book-method`.
+- **Hall of Shame Category Sprites (`viewBox="0 0 24 24"`):** `#sprite-cat-phone`, `#sprite-cat-device`, `#sprite-cat-remote`, `#sprite-cat-paperwork`, `#sprite-cat-online`, `#sprite-cat-unsolved`.
+- **Editorial Motifs:** Faint architectural chessboard coordinate grid (`.board-motif-hero`) on Ban Audit and Cheat Meter headers, multi-piece vignettes on sample banners/dividers/empty states, and unique piece emblems per Showcase archetype card.
+
+## Desktop UX & Interaction Conventions
+
+- **One Primary Button:** One filled signal-crimson `.btn-primary` per view (`Scan Games`, `Analyze Game`, `Reset filters`); secondary buttons use crisp hairline outlines or ghost styling.
+- **Sticky & Selection-Aware Controls:** Sticky table toolbar in Ban Audit, sticky input bar in Game Analyzer, Shift-click multi-row selection with bottom floating toolbar (`Export selected CSV`, `Copy game URLs`, `Clear selection`).
+- **Tactile & Safe Controls:** 1.1s GPU-accelerated hold-to-confirm (`scaleX`) on `Clear cache` (pointer + keyboard `Space`/`Enter`), real-time inline validation, forgiving NFD diacritic-free token search, live PGN mini-preview, recently scanned chips, View Transitions API radial theme switch, connected scan + methodology steppers, and matte skeleton loaders.
+- **Motion Restraint:** No particle/confetti bursts; full `prefers-reduced-motion: reduce` support disables sweeps, wipes, and skeleton animations.

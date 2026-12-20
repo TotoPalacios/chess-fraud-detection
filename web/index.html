@@ -10,16 +10,136 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <!-- Unified Inline SVG Sprite Sheet (zero external assets, offline file:// safe) -->
+  <svg aria-hidden="true" focusable="false" style="position:absolute;width:0;height:0;overflow:hidden">
+    <defs>
+      <!-- 6-Piece Editorial Geometric Chess Set (viewBox 0 0 24 30) -->
+      <symbol id="sprite-king" viewBox="0 0 24 30">
+        <path fill="currentColor" d="M11 2h2v3h2.5v2H13v2.2c2.8.4 4.8 2.2 4.8 4.8 0 2-1.1 3.6-2.8 4.4l2.2 6.1H6.8L9 18.4C7.3 17.6 6.2 16 6.2 14c0-2.6 2-4.4 4.8-4.8V7H8.5V5H11V2Zm-6.5 23.8h15v2.7h-15v-2.7Z"/>
+        <path fill="var(--bg)" d="M10.4 12.2h3.2v4.6h-3.2z" opacity="0.28"/>
+      </symbol>
+      <symbol id="sprite-queen" viewBox="0 0 24 30">
+        <circle cx="4.5" cy="7.5" r="1.6" fill="currentColor"/>
+        <circle cx="8.8" cy="5.5" r="1.6" fill="currentColor"/>
+        <circle cx="15.2" cy="5.5" r="1.6" fill="currentColor"/>
+        <circle cx="19.5" cy="7.5" r="1.6" fill="currentColor"/>
+        <path fill="currentColor" d="M4.8 9.8 8 15.2l1.2-7.4 2.8 5.6 2.8-5.6 1.2 7.4 3.2-5.4-1.8 14.7H6.6L4.8 9.8Zm-.3 16h15v2.7h-15v-2.7Z"/>
+      </symbol>
+      <symbol id="sprite-rook" viewBox="0 0 24 30">
+        <path fill="currentColor" d="M5.5 5h3v3h2V5h3v3h2V5h3v6.2l-2 1.8v2.2l1.5 9.3H6l1.5-9.3V13l-2-1.8V5Zm-1 20.8h15v2.7h-15v-2.7Z"/>
+      </symbol>
+      <symbol id="sprite-bishop" viewBox="0 0 24 30">
+        <circle cx="12" cy="4.2" r="1.7" fill="currentColor"/>
+        <path fill="currentColor" d="M12 6.8c3.2 1.5 5 4.4 5 7.4 0 2.1-1 3.7-2.6 4.7l2.2 5.6H7.4l2.2-5.6C8 17.9 7 16.3 7 14.2c0-3 1.8-5.9 5-7.4Zm-7.5 19h15v2.7h-15v-2.7Z"/>
+        <path stroke="var(--bg)" stroke-width="1.8" stroke-linecap="round" d="M14.3 10.6 10.6 14.3"/>
+      </symbol>
+      <symbol id="sprite-knight" viewBox="0 0 24 30">
+        <path fill="currentColor" d="M15.6 4.8c2.4 1.6 3.6 4.6 3.4 8.6l-.8 11.1H6.2l1.2-5.4 4.2-2.8-1.4-1.7-3.4 1.2-1.5-2.1 2.2-4.6 4.6-3.6L11.5 3l4.1 1.8ZM4.5 25.8h15v2.7h-15v-2.7Z"/>
+        <circle cx="11.4" cy="9.4" r="1" fill="var(--bg)"/>
+      </symbol>
+      <symbol id="sprite-pawn" viewBox="0 0 24 30">
+        <circle cx="12" cy="7.2" r="4.1" fill="currentColor"/>
+        <path fill="currentColor" d="M8.5 12.2h7c.6 0 1 .4 1 1s-.4 1-1 1h-.6c.7 3.8 2 6.8 3.6 9.1.4.6 0 1.4-.7 1.4H6.2c-.7 0-1.1-.8-.7-1.4 1.6-2.3 2.9-5.3 3.6-9.1h-.6c-.6 0-1-.4-1-1s.4-1 1-1Z"/>
+        <rect x="4.5" y="25.5" width="15" height="2.7" rx="1.2" fill="currentColor"/>
+      </symbol>
+
+      <!-- Brand & Forensic UI Action Sprites (viewBox 0 0 24 24) -->
+      <symbol id="sprite-brand" viewBox="0 0 28 28">
+        <rect x="2" y="2" width="24" height="24" rx="4" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <rect x="6" y="6" width="8" height="8" fill="currentColor" fill-opacity="0.16"/>
+        <rect x="14" y="14" width="8" height="8" fill="currentColor" fill-opacity="0.16"/>
+        <path fill="currentColor" d="M10.5 8h2v2h1.5V8h2v2h1.5V8h2v4l-1.3 1.2v1.3l1.1 5.5h-7.5l1.1-5.5v-1.3L10.5 12V8Z" transform="translate(-1 0)"/>
+        <circle cx="19.5" cy="8.5" r="2.2" fill="var(--signal)"/>
+      </symbol>
+      <symbol id="sprite-search-square" viewBox="0 0 24 24">
+        <rect x="3" y="3" width="12" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <rect x="3" y="3" width="6" height="6" fill="currentColor" fill-opacity="0.22"/>
+        <rect x="9" y="9" width="6" height="6" fill="currentColor" fill-opacity="0.22"/>
+        <circle cx="15" cy="15" r="4.2" fill="var(--bg)" stroke="currentColor" stroke-width="1.7"/>
+        <path d="M18.2 18.2 21 21" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="sprite-clock-dial" viewBox="0 0 24 24">
+        <circle cx="12" cy="13" r="8" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path d="M9.5 2.5h5M12 13V8.8M12 13l3.2 2.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="sprite-verdict-seal" viewBox="0 0 24 24">
+        <path d="M14.5 4.5 19.5 9.5M12 7l5 5-3.2 3.2-5-5L12 7ZM4 19.5h10M10.2 13.8 5.5 18.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="sprite-scan-radar" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 2.5"/>
+        <circle cx="12" cy="12" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+        <path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        <circle cx="12" cy="12" r="1.5" fill="currentColor"/>
+      </symbol>
+      <symbol id="sprite-shield-check" viewBox="0 0 24 24">
+        <path d="M12 3 4.5 6.2v5.4c0 4.6 3.1 8.4 7.5 9.6 4.4-1.2 7.5-5 7.5-9.6V6.2L12 3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+        <path d="m8.8 12.2 2.2 2.2 4.4-4.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="sprite-warning-flag" viewBox="0 0 24 24">
+        <path d="M5.5 3.5v17M5.5 4.5h12l-2.4 4.2 2.4 4.3h-12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="sprite-download-csv" viewBox="0 0 24 24">
+        <path d="M12 4v11m0 0-4-4m4 4 4-4M4.5 18.5h15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="sprite-copy-link" viewBox="0 0 24 24">
+        <rect x="9" y="9" width="10" height="10" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path d="M15 9V6.8A1.8 1.8 0 0 0 13.2 5H6.8A1.8 1.8 0 0 0 5 6.8v6.4A1.8 1.8 0 0 0 6.8 15H9" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      </symbol>
+      <symbol id="sprite-filter-sliders" viewBox="0 0 24 24">
+        <path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        <circle cx="9" cy="7" r="2" fill="var(--surface)" stroke="currentColor" stroke-width="1.6"/>
+        <circle cx="15" cy="12" r="2" fill="var(--surface)" stroke="currentColor" stroke-width="1.6"/>
+        <circle cx="10" cy="17" r="2" fill="var(--surface)" stroke="currentColor" stroke-width="1.6"/>
+      </symbol>
+      <symbol id="sprite-reset-rotate" viewBox="0 0 24 24">
+        <path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9M4.5 4.5V9H9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="sprite-keyboard-cue" viewBox="0 0 24 24">
+        <rect x="3" y="6" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="M7 10h2M11 10h2M15 10h2M8 14h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="sprite-spike-flame" viewBox="0 0 24 24">
+        <path d="M3.5 17.5 9 12l3.8 3.2L19.5 6.5M15.5 6.5h4v4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="sprite-book-method" viewBox="0 0 24 24">
+        <path d="M4.5 5.5A2.5 2.5 0 0 1 7 3h12.5v17H7a2.5 2.5 0 0 0-2.5 2.5V5.5Zm0 14.5A2.5 2.5 0 0 1 7 17.5h12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+        <path d="M9 8h6M9 11.5h6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+      </symbol>
+
+      <!-- Hall of Shame Category Sprites (viewBox 0 0 24 24) -->
+      <symbol id="sprite-cat-phone" viewBox="0 0 24 24">
+        <rect x="7" y="3" width="10" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path d="M10.5 17.5h3M12 7.5v3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="sprite-cat-device" viewBox="0 0 24 24">
+        <rect x="7" y="7" width="10" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="sprite-cat-remote" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="2" fill="currentColor"/>
+        <path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.5 5.5a9 9 0 0 0 0 13M18.5 5.5a9 9 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="sprite-cat-paperwork" viewBox="0 0 24 24">
+        <path d="M6 3.5h8l4 4v13H6v-17Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+        <path d="M14 3.5v4h4M9 11.5h6M9 15h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="sprite-cat-online" viewBox="0 0 24 24">
+        <rect x="3" y="4.5" width="18" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="M8.5 20h7M12 16.5V20" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        <rect x="10" y="8.5" width="4" height="4" fill="currentColor" fill-opacity="0.45"/>
+      </symbol>
+      <symbol id="sprite-cat-unsolved" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="3 2.5"/>
+        <path d="M9.5 9.5a2.6 2.6 0 0 1 5 1c0 1.6-2.5 2-2.5 3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+        <circle cx="12" cy="17.2" r="1" fill="currentColor"/>
+      </symbol>
+    </defs>
+  </svg>
+
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <svg class="brand-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-          <rect x="2.5" y="2.5" width="23" height="23" rx="6" stroke="currentColor" stroke-width="1.75"/>
-          <rect x="7.5" y="7.5" width="6.5" height="6.5" rx="1" fill="currentColor" fill-opacity="0.24"/>
-          <rect x="14" y="14" width="6.5" height="6.5" rx="1" fill="currentColor"/>
-          <path d="M9.5 19.5V16.8M12 19.5V15.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
-          <circle cx="17.2" cy="10.7" r="2.2" stroke="currentColor" stroke-width="1.75"/>
-        </svg>
+        <svg class="brand-mark" width="28" height="28" aria-hidden="true"><use href="#sprite-brand"/></svg>
         <span class="brand-name">FairPlay Studio</span>
       </div>
 
@@ -33,10 +153,10 @@
 
       <div class="topbar-actions">
         <span class="mode-badge" id="runtimeBadge">Zero-Stockfish Ready</span>
-        <button type="button" class="icon-btn" id="themeToggle" aria-label="Toggle dark and light theme" title="Toggle theme">
+        <button type="button" class="icon-btn" id="themeToggle" aria-label="Switch to light theme" data-tip="Toggle theme" title="Toggle dark and light theme">
           <svg id="themeIcon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"/>
-            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l1.41 1.41"/>
           </svg>
         </button>
       </div>
@@ -46,26 +166,36 @@
   <main class="container">
     <!-- VIEW 1: OPPONENT BAN AUDIT -->
     <section class="view-panel active" id="view-audit" role="tabpanel" aria-labelledby="tab-audit">
-      <div class="page-header">
+      <div class="page-header board-motif-hero">
+        <div class="board-coords" aria-hidden="true"><span>a8</span><span>h8</span></div>
         <div>
           <h1>Have you played against a cheater?</h1>
           <p>Scan your recent Chess.com or Lichess games for closed opponents, separate fair-play bans from other closures, and measure rating points lost against your usual score.</p>
         </div>
-        <button type="button" class="btn" id="loadSampleAuditBtn">Try Sample Audit</button>
+        <div class="header-actions-group">
+          <button type="button" class="btn btn-ghost" id="loadSampleAuditBtn">
+            <svg class="ui-icon" width="15" height="15" aria-hidden="true"><use href="#sprite-scan-radar"/></svg>
+            Try Sample Audit
+          </button>
+        </div>
       </div>
 
       <div class="caveat-strip" role="note">
+        <svg class="ui-icon caveat-icon" width="16" height="16" aria-hidden="true"><use href="#sprite-warning-flag"/></svg>
         <span><strong>Important caveat:</strong> A later account ban does not prove cheating in your specific game. Platforms ban accounts across many games and sometimes for non-engine Terms of Service violations.</span>
       </div>
 
       <div class="panel">
-        <form id="auditForm" autocomplete="off">
+        <form id="auditForm" autocomplete="off" novalidate>
           <div class="audit-form-row">
             <div class="segmented" role="group" aria-label="Platform">
               <button type="button" class="seg-btn" data-platform="chesscom" aria-pressed="true">Chess.com</button>
               <button type="button" class="seg-btn" data-platform="lichess" aria-pressed="false">Lichess</button>
             </div>
-            <input type="text" id="auditUsername" class="input audit-username" placeholder="Enter Chess.com or Lichess username" aria-label="Player username" required>
+            <div class="audit-username-wrap">
+              <input type="text" id="auditUsername" class="input audit-username" placeholder="Enter Chess.com or Lichess username" aria-label="Player username" aria-describedby="usernameFeedback" required>
+              <span class="inline-feedback" id="usernameFeedback" aria-live="polite"></span>
+            </div>
             <div class="audit-period-field">
               <span class="field-label audit-period-label">Period</span>
               <div class="segmented audit-period-group" role="group" aria-label="Scan period" id="periodGroup">
@@ -76,14 +206,21 @@
               </div>
               <span class="field-helper">Shorter is faster.</span>
             </div>
-            <button type="submit" class="btn btn-primary" id="startScanBtn">Scan Games</button>
+            <button type="submit" class="btn btn-primary" id="startScanBtn">
+              <svg class="ui-icon" width="15" height="15" aria-hidden="true"><use href="#sprite-search-square"/></svg>
+              Scan Games
+            </button>
           </div>
 
+          <div class="recent-scans-bar" id="recentScansBar" style="display:none;" aria-label="Recently scanned players"></div>
+
           <button type="button" class="advanced-toggle" id="advancedToggle" aria-expanded="false" aria-controls="advancedDrawer">
+            <svg class="ui-icon" width="14" height="14" aria-hidden="true"><use href="#sprite-filter-sliders"/></svg>
             <span id="advancedCaret">+</span> Advanced filters, time controls &amp; cache
+            <span class="stack-badge mono" id="activeFilterStack" style="display:none;"></span>
           </button>
 
-          <div class="advanced-drawer" id="advancedDrawer">
+          <div class="advanced-drawer" id="advancedDrawer" hidden>
             <div>
               <span class="field-label">Time Controls</span>
               <div class="pill-group" role="group" aria-label="Time controls" id="tcGroup">
@@ -94,20 +231,31 @@
                 <button type="button" class="filter-pill" data-tc="classical" aria-pressed="true">Classical</button>
                 <button type="button" class="filter-pill" data-tc="daily" aria-pressed="true">Daily</button>
               </div>
+              <span class="inline-feedback" id="tcFeedback" aria-live="polite"></span>
             </div>
 
             <div>
               <label class="field-label" for="contactInput">Chess.com Contact String (optional)</label>
-              <input type="text" id="contactInput" class="input" style="width:100%;" placeholder="FairPlayStudio/1.0 (https://github.com/your-handle)">
-              <div style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <input type="text" id="contactInput" class="input" style="width:100%;" placeholder="FairPlayStudio/1.0 (https://github.com/your-handle)" aria-describedby="contactHint">
+              <span class="inline-feedback" id="contactHint">Sent as User-Agent contact when scanning Chess.com PubAPI.</span>
+              <div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
                 <span style="font-size:0.78rem;color:var(--text-muted);" id="cacheStats">Cache ready</span>
-                <button type="button" class="btn btn-sm btn-ghost" id="clearCacheBtn">Clear cache</button>
+                <button type="button" class="btn btn-sm btn-ghost hold-confirm-btn" id="clearCacheBtn" aria-label="Hold to clear cached opponent profiles">
+                  <span class="hold-fill" aria-hidden="true"></span>
+                  <span class="hold-label">Hold to clear cache</span>
+                </button>
               </div>
             </div>
           </div>
         </form>
 
         <div class="progress-box" id="scanProgress" aria-live="polite">
+          <ol class="stepper" id="scanStepper" aria-label="Scan progress steps">
+            <li class="step-item" data-step="profile"><span class="step-dot mono">1</span><span class="step-text">Profile</span></li>
+            <li class="step-item" data-step="archives"><span class="step-dot mono">2</span><span class="step-text">Archives</span></li>
+            <li class="step-item" data-step="opponents"><span class="step-dot mono">3</span><span class="step-text">Opponents</span></li>
+            <li class="step-item" data-step="summary"><span class="step-dot mono">4</span><span class="step-text">Summary</span></li>
+          </ol>
           <div class="progress-top">
             <span id="progressLabel">Preparing scan...</span>
             <span class="mono" id="progressMeta">0 / 0</span>
@@ -116,24 +264,44 @@
             <div class="progress-fill" id="progressFill"></div>
           </div>
           <div class="progress-controls">
-            <button type="button" class="btn btn-sm" id="pauseScanBtn">Pause</button>
-            <button type="button" class="btn btn-sm btn-ghost" id="stopScanBtn">Stop</button>
+            <button type="button" class="btn btn-sm" id="pauseScanBtn" aria-label="Pause or resume scan">Pause</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="stopScanBtn" aria-label="Stop scan">Stop</button>
           </div>
         </div>
         <div class="status-msg" id="auditStatus" aria-live="polite"></div>
       </div>
 
-      <div id="sampleUnavailablePanel" class="panel empty-state" style="display:none;">
+      <div id="auditSkeleton" class="panel skeleton-panel" style="display:none;" aria-busy="true" aria-label="Loading scan results">
+        <div class="skeleton-kpis">
+          <div class="skel-block skel-kpi"></div>
+          <div class="skel-block skel-kpi"></div>
+          <div class="skel-block skel-kpi"></div>
+          <div class="skel-block skel-kpi"></div>
+        </div>
+        <div class="skel-block skel-row"></div>
+        <div class="skel-block skel-row"></div>
+        <div class="skel-block skel-row"></div>
+      </div>
+
+      <div id="sampleUnavailablePanel" class="panel empty-state empty-animated" style="display:none;">
+        <div class="empty-vignette" aria-hidden="true">
+          <svg width="34" height="42"><use href="#sprite-king"/></svg>
+          <svg width="26" height="26" class="vignette-accent"><use href="#sprite-warning-flag"/></svg>
+        </div>
         <span class="badge badge-abuse" style="margin-bottom:10px;">SAMPLE UNAVAILABLE</span>
         <h3 id="sampleUnavailableTitle">Sample snapshot could not be loaded</h3>
         <p id="sampleUnavailableWarning">No stats were fabricated for this account.</p>
-        <button type="button" class="btn btn-primary" id="tryFallbackSampleBtn">Try sample scan</button>
+        <button type="button" class="btn" id="tryFallbackSampleBtn">Try sample scan</button>
       </div>
 
-      <div id="auditResultsWrap" style="display:none;">
+      <div id="auditResultsWrap" class="results-fade-in" style="display:none;">
         <div class="sample-banner" id="sampleReportBanner" style="display:none;" role="region" aria-label="Sample report controls">
           <div class="sample-banner-top">
             <div class="sample-banner-info">
+              <span class="sample-vignette" aria-hidden="true">
+                <svg width="16" height="20"><use href="#sprite-king"/></svg>
+                <svg width="16" height="20"><use href="#sprite-knight"/></svg>
+              </span>
               <span class="badge badge-elevated">SAMPLE REPORT</span>
               <span id="sampleReportMeta">Snapshot data</span>
             </div>
@@ -144,7 +312,10 @@
               <button type="button" class="filter-pill" data-sample-platform="chesscom" aria-pressed="true">FaustinoOro - Chess.com</button>
               <button type="button" class="filter-pill" data-sample-platform="lichess" aria-pressed="false">SindarovGM - Lichess</button>
             </div>
-            <button type="button" class="btn btn-sm" id="refreshLiveScanBtn">Refresh live scan</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="refreshLiveScanBtn">
+              <svg class="ui-icon" width="13" height="13" aria-hidden="true"><use href="#sprite-reset-rotate"/></svg>
+              Refresh live scan
+            </button>
           </div>
         </div>
 
@@ -188,7 +359,7 @@
         </div>
 
         <div class="panel">
-          <div class="table-toolbar">
+          <div class="table-toolbar is-sticky" id="auditTableToolbar">
             <div class="table-toolbar-left">
               <div class="pill-group" role="group" aria-label="Closure reason filter" id="closureFilterGroup">
                 <button type="button" class="filter-pill" data-closure="all" aria-pressed="true">All Closed</button>
@@ -199,10 +370,14 @@
                 <input type="checkbox" id="lossesOnlyToggle">
                 Losses only
               </label>
+              <span class="badge badge-neutral mono" id="auditMatchCount">0 rows</span>
             </div>
             <div class="table-toolbar-right">
-              <input type="search" id="opponentSearch" class="input" style="padding:5px 10px;font-size:0.84rem;width:190px;" placeholder="Filter opponent...">
-              <button type="button" class="btn btn-sm" id="exportCsvBtn">Export CSV</button>
+              <input type="search" id="opponentSearch" class="input" style="padding:5px 10px;font-size:0.84rem;width:200px;" placeholder="Filter opponent..." aria-label="Filter closed opponents by name">
+              <button type="button" class="btn btn-sm btn-ghost" id="exportCsvBtn">
+                <svg class="ui-icon" width="13" height="13" aria-hidden="true"><use href="#sprite-download-csv"/></svg>
+                Export CSV
+              </button>
             </div>
           </div>
 
@@ -211,6 +386,7 @@
             <table>
               <thead>
                 <tr>
+                  <th style="width:34px;"><input type="checkbox" id="auditSelectAll" aria-label="Select all visible closed-opponent rows" title="Select all visible rows (Shift-click rows for range)"></th>
                   <th>Date</th>
                   <th>Opponent</th>
                   <th>Speed</th>
@@ -224,16 +400,42 @@
               <tbody id="auditTableBody"></tbody>
             </table>
           </div>
-          <div id="auditEmptyFiltered" class="empty-state" style="display:none;">
-            <p>No closed-opponent games match the active filters.</p>
+          <div id="auditEmptyFiltered" class="empty-state empty-animated" style="display:none;">
+            <div class="empty-vignette" aria-hidden="true">
+              <svg width="32" height="40"><use href="#sprite-knight"/></svg>
+              <svg width="24" height="24" class="vignette-accent"><use href="#sprite-scan-radar"/></svg>
+            </div>
+            <h3>No closed-opponent games match</h3>
+            <p>Adjust your closure filter, losses toggle, or opponent search query to see matching games.</p>
+            <button type="button" class="btn btn-primary" id="auditResetFiltersBtn">Reset filters</button>
           </div>
         </div>
       </div>
 
-      <div id="auditInitialEmpty" class="panel empty-state">
+      <div id="auditInitialEmpty" class="panel empty-state empty-animated">
+        <div class="empty-vignette" aria-hidden="true">
+          <svg width="34" height="42"><use href="#sprite-king"/></svg>
+          <svg width="24" height="24" class="vignette-accent"><use href="#sprite-search-square"/></svg>
+        </div>
         <h3>Ready to scan live games</h3>
         <p>Enter a Chess.com or Lichess handle above to check opponents directly from your browser with pause/resume streaming and local caching, or open the precomputed sample audit in one click.</p>
-        <button type="button" class="btn btn-primary" id="emptySampleBtn">Load Sample Audit</button>
+        <button type="button" class="btn" id="emptySampleBtn">Load Sample Audit</button>
+      </div>
+
+      <!-- Selection-aware floating toolbar -->
+      <div class="floating-toolbar" id="selectionToolbar" hidden role="region" aria-label="Selected games actions">
+        <span class="stack-badge mono" id="selectionStackBadge">0 selected</span>
+        <div class="floating-toolbar-actions">
+          <button type="button" class="btn btn-sm" id="exportSelectedCsvBtn">
+            <svg class="ui-icon" width="13" height="13" aria-hidden="true"><use href="#sprite-download-csv"/></svg>
+            Export selected CSV
+          </button>
+          <button type="button" class="btn btn-sm btn-ghost" id="copySelectedUrlsBtn">
+            <svg class="ui-icon" width="13" height="13" aria-hidden="true"><use href="#sprite-copy-link"/></svg>
+            Copy game URLs
+          </button>
+          <button type="button" class="btn btn-sm btn-ghost" id="clearSelectionBtn">Clear selection</button>
+        </div>
       </div>
     </section>
 
@@ -247,47 +449,67 @@
       </div>
 
       <div class="caveat-strip" role="note">
+        <svg class="ui-icon caveat-icon" width="16" height="16" aria-hidden="true"><use href="#sprite-warning-flag"/></svg>
         <span><strong>Single-game warning:</strong> One game cannot establish cheating. Strong tactical intuition, opening preparation, or lucky sequences routinely score high in isolation. Review 15+ games before drawing conclusions.</span>
       </div>
 
       <div class="panel">
-        <div class="analyzer-input-tabs">
+        <div class="analyzer-input-tabs analyzer-sticky-bar">
           <div class="segmented" role="group" aria-label="Game input mode">
             <button type="button" class="seg-btn" data-input-tab="paste" aria-pressed="true">Paste PGN</button>
             <button type="button" class="seg-btn" data-input-tab="upload" aria-pressed="false">Upload .pgn</button>
             <button type="button" class="seg-btn" data-input-tab="url" aria-pressed="false">Game URL</button>
           </div>
 
-          <div style="display:flex;align-items:center;gap:8px;">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span class="badge badge-neutral mono" id="pgnDetectBadge" style="display:none;"></span>
             <span style="font-size:0.8rem;color:var(--text-muted);">Perspective</span>
             <div class="segmented" role="group" aria-label="Perspective">
-              <button type="button" class="seg-btn" data-side="white" aria-pressed="true">White</button>
-              <button type="button" class="seg-btn" data-side="black" aria-pressed="false">Black</button>
+              <button type="button" class="seg-btn" data-side="white" aria-pressed="true">
+                <svg class="ui-icon piece-icon piece-white" width="13" height="16" aria-hidden="true"><use href="#sprite-king"/></svg>
+                White
+              </button>
+              <button type="button" class="seg-btn" data-side="black" aria-pressed="false">
+                <svg class="ui-icon piece-icon piece-black" width="13" height="16" aria-hidden="true"><use href="#sprite-king"/></svg>
+                Black
+              </button>
             </div>
           </div>
         </div>
 
         <div id="inputPanePaste">
-          <textarea id="pgnInput" class="textarea" placeholder='[Event "Rated Blitz game"]&#10;[White "PlayerA"]&#10;[Black "PlayerB"]&#10;[WhiteElo "1820"]&#10;[BlackElo "1815"]&#10;[TimeControl "180+2"]&#10;&#10;1. e4 {[%clk 0:03:00]} e5 {[%clk 0:03:00]} ...'></textarea>
+          <textarea id="pgnInput" class="textarea" aria-label="PGN text input" aria-describedby="pgnLivePreview" placeholder='[Event "Rated Blitz game"]&#10;[White "PlayerA"]&#10;[Black "PlayerB"]&#10;[WhiteElo "1820"]&#10;[BlackElo "1815"]&#10;[TimeControl "180+2"]&#10;&#10;1. e4 {[%clk 0:03:00]} e5 {[%clk 0:03:00]} ...'></textarea>
         </div>
         <div id="inputPaneUpload" style="display:none;padding:18px;border:1px dashed var(--border-strong);border-radius:var(--radius-sm);text-align:center;">
-          <input type="file" id="pgnFileInput" accept=".pgn,text/plain">
+          <input type="file" id="pgnFileInput" accept=".pgn,text/plain" aria-label="Upload PGN file">
           <p class="status-msg" style="margin-top:8px;">Choose a single-game .pgn file (processed locally in browser unless local Stockfish server is running).</p>
         </div>
         <div id="inputPaneUrl" style="display:none;">
-          <input type="url" id="gameUrlInput" class="input" style="width:100%;" placeholder="https://lichess.org/AbCdEfGh (Chess.com URLs fall back to PGN paste due to browser CORS)">
+          <input type="url" id="gameUrlInput" class="input" style="width:100%;" aria-label="Lichess game URL" aria-describedby="urlValidationMsg" placeholder="https://lichess.org/AbCdEfGh (Chess.com URLs fall back to PGN paste due to browser CORS)">
+          <span class="inline-feedback" id="urlValidationMsg" aria-live="polite"></span>
         </div>
+
+        <!-- Live PGN mini-preview strip -->
+        <div class="live-preview-strip" id="pgnLivePreview" style="display:none;" aria-live="polite"></div>
 
         <div class="analyzer-actions">
           <span class="status-msg" id="analyzerStatus" style="margin:0;"></span>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-ghost" id="loadDemoGameBtn">Load Showcase Example</button>
-            <button type="button" class="btn btn-primary" id="analyzeGameBtn">Analyze Game</button>
+            <button type="button" class="btn btn-primary" id="analyzeGameBtn">
+              <svg class="ui-icon" width="15" height="15" aria-hidden="true"><use href="#sprite-scan-radar"/></svg>
+              Analyze Game
+            </button>
           </div>
         </div>
       </div>
 
-      <div id="analyzerResults" style="display:none;">
+      <div id="analyzerSkeleton" class="panel skeleton-panel" style="display:none;" aria-busy="true" aria-label="Loading game analysis">
+        <div class="skel-block skel-row" style="height:88px;"></div>
+        <div class="skel-block skel-row" style="height:140px;"></div>
+      </div>
+
+      <div id="analyzerResults" class="results-fade-in" style="display:none;">
         <div class="panel">
           <div class="analyzer-hero">
             <div class="score-ring-wrap">
@@ -297,12 +519,12 @@
             <div>
               <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
                 <div>
-                  <h2 class="panel-title" id="gameMatchupTitle" style="font-size:1.35rem;">White vs Black</h2>
+                  <h2 class="panel-title" id="gameMatchupTitle" style="font-size:1.45rem;">White vs Black</h2>
                   <p class="panel-sub" id="gameModeSubtitle">Zero-Stockfish PGN preview</p>
                 </div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;">
                   <a class="btn btn-sm btn-ghost" id="openGameLink" target="_blank" rel="noopener noreferrer" style="display:none;">Open Game</a>
-                  <a class="btn btn-sm" id="reportPlayerLink" target="_blank" rel="noopener noreferrer">Report on Platform</a>
+                  <a class="btn btn-sm btn-ghost" id="reportPlayerLink" target="_blank" rel="noopener noreferrer">Report on Platform</a>
                 </div>
               </div>
               <div class="analyzer-meta-grid" id="analyzerMetaGrid"></div>
@@ -346,8 +568,9 @@
 
     <!-- VIEW 3: CHEAT METER -->
     <section class="view-panel" id="view-cheatmeter" role="tabpanel" aria-labelledby="tab-cheatmeter">
-      <div class="cm-hero-header">
-        <div class="cm-eyebrow mono">FORENSIC INTEGRITY MONITOR &middot; CHESS.COM &amp; LICHESS</div>
+      <div class="cm-hero-header board-motif-hero">
+        <div class="board-coords" aria-hidden="true"><span>e4</span><span>d5</span></div>
+        <div class="cm-eyebrow mono">Forensic Integrity Monitor &middot; Chess.com &amp; Lichess</div>
         <h1 class="cm-display-title">HOW COMMON IS <span class="cm-hl">CHEATING</span><br>IN ONLINE CHESS?</h1>
         <p class="cm-hero-intro">Official platform moderation disclosures side by side with an independent community check sample. Every metric links to its published source.</p>
       </div>
@@ -355,7 +578,13 @@
       <div id="cmCommunityFeature"></div>
       <div class="cm-companion-grid" id="cmCompanionGrid"></div>
 
-      <div class="cm-section-kicker mono">OFFICIAL PLATFORM EVIDENCE</div>
+      <div class="cm-section-divider">
+        <span class="cm-section-kicker mono">Official Platform Evidence</span>
+        <span class="cm-divider-vignette" aria-hidden="true">
+          <svg width="16" height="20"><use href="#sprite-queen"/></svg>
+          <svg width="16" height="20"><use href="#sprite-rook"/></svg>
+        </span>
+      </div>
       <div class="cm-official-ledger" id="cmOfficialLedger"></div>
 
       <div class="panel cm-chart-panel">
@@ -364,12 +593,18 @@
             <h2 class="panel-title">Chess.com 2026 Monthly Fair Play Closures</h2>
             <p class="panel-sub">Published figures from Jan to Nov 2026. Oct and Nov surge highlighted in signal crimson. Hover or focus any bar for full breakdown.</p>
           </div>
-          <span class="badge badge-neutral">Official Blog Reports</span>
+          <span class="badge badge-neutral">
+            <svg class="ui-icon" width="13" height="13" aria-hidden="true"><use href="#sprite-spike-flame"/></svg>
+            Official Blog Reports
+          </span>
         </div>
         <div class="cm-chart-wrap">
           <svg class="cm-chart-svg" id="cmMonthlyChartSvg" viewBox="0 0 860 280" role="img" aria-label="Chess.com 2026 monthly fair play closures bar chart"></svg>
           <div class="cm-tooltip" id="cmMonthlyTooltip" aria-live="polite">
-            <span class="cm-tooltip-hint">Hover or focus a month bar to inspect closures, titled bans, reports, automation %, and refunded rating points.</span>
+            <span class="cm-tooltip-hint">
+              <svg class="ui-icon" width="14" height="14" aria-hidden="true"><use href="#sprite-keyboard-cue"/></svg>
+              Hover or Tab-focus any month bar to inspect closures, titled bans, reports, automation %, and refunded rating points.
+            </span>
           </div>
         </div>
       </div>
@@ -392,6 +627,7 @@
               <h2 class="panel-title">Detection Speed &amp; Automation</h2>
               <p class="panel-sub" id="cmSpeedSub">Chess.com Fair Play team operational benchmarks</p>
             </div>
+            <svg class="ui-icon" width="18" height="18" style="color:var(--text-muted);" aria-hidden="true"><use href="#sprite-clock-dial"/></svg>
           </div>
           <div class="cm-speed-ledger" id="cmSpeedStrip"></div>
         </div>
@@ -403,42 +639,51 @@
             <h2 class="panel-title">Methodology Debrief</h2>
             <p class="panel-sub">How this repository turns raw PGNs and clock data into calibrated risk signals</p>
           </div>
-          <a class="btn btn-sm btn-ghost" href="../METHODOLOGY.md" target="_blank" rel="noopener noreferrer">Open METHODOLOGY.md</a>
+          <a class="btn btn-sm btn-ghost" href="../METHODOLOGY.md" target="_blank" rel="noopener noreferrer">
+            <svg class="ui-icon" width="14" height="14" aria-hidden="true"><use href="#sprite-book-method"/></svg>
+            Open METHODOLOGY.md
+          </a>
         </div>
-        <div class="cm-method-steps">
-          <div class="cm-method-step">
-            <span class="cm-step-num mono">01</span>
-            <strong>Baseline Calibration</strong>
+        <ol class="cm-method-rail" aria-label="Detection pipeline stages">
+          <li class="cm-method-step">
+            <div class="cm-rail-head"><span class="cm-step-node mono">01</span><span class="cm-rail-line" aria-hidden="true"></span></div>
+            <strong>Fetch &amp; Calibrate</strong>
             <span><code class="mono">00_build_baseline.py</code>: 3,460 games across 6 Elo brackets (<code class="mono">under_1200</code> to <code class="mono">2400_plus</code>), <code class="mono">MultiPV=2</code>, 40,000 nodes.</span>
-          </div>
-          <div class="cm-method-step">
-            <span class="cm-step-num mono">02</span>
-            <strong>Move Filtering</strong>
+          </li>
+          <li class="cm-method-step">
+            <div class="cm-rail-head"><span class="cm-step-node mono">02</span><span class="cm-rail-line" aria-hidden="true"></span></div>
+            <strong>Eval &amp; Filter</strong>
             <span><code class="mono">02_extract_features.py</code>: skips <code class="mono">ply &lt;= 16</code>, decided (<code class="mono">|best_cp| &gt; 350</code>), and forced (<code class="mono">multipv_gap_cp &gt; 200</code>) moves; computes <code class="mono">WP_loss</code>.</span>
-          </div>
-          <div class="cm-method-step">
-            <span class="cm-step-num mono">03</span>
-            <strong>Normalized Features</strong>
+          </li>
+          <li class="cm-method-step">
+            <div class="cm-rail-head"><span class="cm-step-node mono">03</span><span class="cm-rail-line" aria-hidden="true"></span></div>
+            <strong>Features</strong>
             <span><code class="mono">03_risk_scoring.py</code>: <code class="mono">z_accuracy_wp</code>, <code class="mono">z_peak_wp</code>, <code class="mono">critical_top1_delta</code>, <code class="mono">z_time_cv</code>, <code class="mono">z_fast_recapture</code>, <code class="mono">z_complexity_corr</code>, <code class="mono">blunder_avoidance_z</code>.</span>
-          </div>
-          <div class="cm-method-step">
-            <span class="cm-step-num mono">04</span>
-            <strong>Grouped CV Classifier</strong>
+          </li>
+          <li class="cm-method-step">
+            <div class="cm-rail-head"><span class="cm-step-node mono">04</span><span class="cm-rail-line" aria-hidden="true"></span></div>
+            <strong>Score &amp; Calibrate</strong>
             <span><code class="mono">StratifiedGroupKFold(n_splits=5)</code> + <code class="mono">CalibratedClassifierCV(method="sigmoid")</code> exported to <code class="mono">classifier.joblib</code> and <code class="mono">classifier_eval.json</code>.</span>
-          </div>
-          <div class="cm-method-step">
-            <span class="cm-step-num mono">05</span>
-            <strong>Self-Baseline Shift</strong>
+          </li>
+          <li class="cm-method-step">
+            <div class="cm-rail-head"><span class="cm-step-node mono">05</span></div>
+            <strong>Self-Baseline Audit</strong>
             <span><code class="mono">check_player.py</code>: <code class="mono">MIN_HISTORY_GAMES = 12</code>, <code class="mono">MIN_RECENT_GAMES = 6</code>, Median/MAD scaling (<code class="mono">1.4826</code>), <code class="mono">temporal_status</code>.</span>
-          </div>
-        </div>
+          </li>
+        </ol>
         <div class="cm-mode-compare">
           <div class="cm-mode-card">
-            <div class="field-label">Browser Zero-Stockfish Mode</div>
+            <div class="cm-mode-head">
+              <svg class="ui-icon" width="15" height="15" aria-hidden="true"><use href="#sprite-shield-check"/></svg>
+              <span class="field-label" style="margin:0;">Browser Zero-Stockfish Mode</span>
+            </div>
             <p>Runs static API ban audits, PGN parsing, and clock stats directly in the browser with no Stockfish binary or Python server required.</p>
           </div>
           <div class="cm-mode-card">
-            <div class="field-label">Desktop ML Pipeline</div>
+            <div class="cm-mode-head">
+              <svg class="ui-icon" width="15" height="15" aria-hidden="true"><use href="#sprite-scan-radar"/></svg>
+              <span class="field-label" style="margin:0;">Desktop ML Pipeline</span>
+            </div>
             <p>Runs parallel <code class="mono">MultiPV=2</code> Stockfish at 40,000 nodes, joins 6 Elo brackets in DuckDB, and outputs calibrated probabilities from <code class="mono">classifier.joblib</code>.</p>
           </div>
         </div>
@@ -457,25 +702,26 @@
           <h1>Hall of Shame</h1>
           <p>Documented historical and modern chess cheating cases backed by official rulings, platform bans, or confessions.</p>
         </div>
-        <span class="badge badge-neutral" id="hosMatchCount">10 cases</span>
+        <span class="badge badge-neutral mono" id="hosMatchCount">10 cases</span>
       </div>
 
       <div class="caveat-strip hos-rules-banner" role="note">
+        <svg class="ui-icon caveat-icon" width="16" height="16" aria-hidden="true"><use href="#sprite-shield-check"/></svg>
         <span><strong>House Rules:</strong> <span id="hosHouseRules"></span></span>
       </div>
 
       <div class="panel hos-controls">
         <div class="pill-group" role="group" aria-label="Hall of Shame category filter" id="hosFilterGroup">
           <button type="button" class="filter-pill" data-hos-cat="All" aria-pressed="true">All</button>
-          <button type="button" class="filter-pill" data-hos-cat="Bathroom Phone" aria-pressed="false">Bathroom Phone</button>
-          <button type="button" class="filter-pill" data-hos-cat="Hidden Device" aria-pressed="false">Hidden Device</button>
-          <button type="button" class="filter-pill" data-hos-cat="Remote / Coded" aria-pressed="false">Remote / Coded</button>
-          <button type="button" class="filter-pill" data-hos-cat="Paperwork" aria-pressed="false">Paperwork</button>
-          <button type="button" class="filter-pill" data-hos-cat="Online" aria-pressed="false">Online</button>
-          <button type="button" class="filter-pill" data-hos-cat="Unsolved" aria-pressed="false">Unsolved</button>
+          <button type="button" class="filter-pill" data-hos-cat="Bathroom Phone" aria-pressed="false"><svg class="ui-icon" width="13" height="13" aria-hidden="true"><use href="#sprite-cat-phone"/></svg> Bathroom Phone</button>
+          <button type="button" class="filter-pill" data-hos-cat="Hidden Device" aria-pressed="false"><svg class="ui-icon" width="13" height="13" aria-hidden="true"><use href="#sprite-cat-device"/></svg> Hidden Device</button>
+          <button type="button" class="filter-pill" data-hos-cat="Remote / Coded" aria-pressed="false"><svg class="ui-icon" width="13" height="13" aria-hidden="true"><use href="#sprite-cat-remote"/></svg> Remote / Coded</button>
+          <button type="button" class="filter-pill" data-hos-cat="Paperwork" aria-pressed="false"><svg class="ui-icon" width="13" height="13" aria-hidden="true"><use href="#sprite-cat-paperwork"/></svg> Paperwork</button>
+          <button type="button" class="filter-pill" data-hos-cat="Online" aria-pressed="false"><svg class="ui-icon" width="13" height="13" aria-hidden="true"><use href="#sprite-cat-online"/></svg> Online</button>
+          <button type="button" class="filter-pill" data-hos-cat="Unsolved" aria-pressed="false"><svg class="ui-icon" width="13" height="13" aria-hidden="true"><use href="#sprite-cat-unsolved"/></svg> Unsolved</button>
         </div>
         <div class="hos-controls-row">
-          <input type="search" id="hosSearch" class="input hos-search" placeholder="Search name, event, method, or verdict..." aria-label="Search Hall of Shame cases">
+          <input type="search" id="hosSearch" class="input hos-search" placeholder="Search name, event, method, or verdict (accents optional)..." aria-label="Search Hall of Shame cases">
           <select id="hosSort" class="select hos-sort" aria-label="Sort Hall of Shame cases">
             <option value="oldest">Chronological (oldest)</option>
             <option value="newest">Chronological (newest)</option>
@@ -487,10 +733,17 @@
 
       <div class="hos-grid" id="hosGrid"></div>
 
-      <div id="hosEmpty" class="panel empty-state" style="display:none;">
+      <div id="hosEmpty" class="panel empty-state empty-animated" style="display:none;">
+        <div class="empty-vignette" aria-hidden="true">
+          <svg width="32" height="40"><use href="#sprite-bishop"/></svg>
+          <svg width="24" height="24" class="vignette-accent"><use href="#sprite-cat-unsolved"/></svg>
+        </div>
         <h3>No matching cases</h3>
         <p>No Hall of Shame entries match the active category filter and search query.</p>
-        <button type="button" class="btn btn-primary" id="hosResetBtn">Reset filters</button>
+        <button type="button" class="btn btn-primary" id="hosResetBtn">
+          <svg class="ui-icon" width="14" height="14" aria-hidden="true"><use href="#sprite-reset-rotate"/></svg>
+          Reset filters
+        </button>
       </div>
     </section>
 

@@ -5,7 +5,10 @@
 
   const THEME_KEY = "fairplay_studio_theme";
   const CONTACT_KEY = "fairplay_studio_contact";
+  const PLATFORM_KEY = "fairplay_studio_platform";
+  const RECENT_KEY = "fairplay_recent_scans_v1";
   const SAFE_URL_RE = /^https:\/\/(lichess\.org|www\.chess\.com|chess\.com)\//i;
+  const HANDLE_RE = /^[a-zA-Z0-9_-]{2,32}$/;
 
   const state = {
     view: "audit",
@@ -17,6 +20,9 @@
     auditSearch: "",
     auditResult: null,
     samplePlatform: "chesscom",
+    selectedRowKeys: new Set(),
+    lastCheckedRowIdx: null,
+    lastScannedHandle: "",
     scanController: null,
     inputTab: "paste",
     perspective: "white",
@@ -27,6 +33,23 @@
     hosSort: "oldest",
     capabilities: { stockfish_available: false, mode: "zero_stockfish" }
   };
+
+  function normalizeSearchText(str) {
+    return String(str || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function matchesForgivingSearch(haystack, query) {
+    const q = normalizeSearchText(query);
+    if (!q) return true;
+    const h = normalizeSearchText(haystack);
+    return q.split(" ").every((tok) => h.includes(tok));
+  }
 
   function el(id) {
     return document.getElementById(id);
@@ -55,12 +78,32 @@
     const t = theme === "light" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", t);
     try { localStorage.setItem(THEME_KEY, t); } catch (_err) { /* ignore */ }
+    const toggleBtn = el("themeToggle");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-label", t === "light" ? "Switch to dark theme" : "Switch to light theme");
+    }
     const icon = el("themeIcon");
     if (icon) {
       icon.innerHTML = t === "light"
         ? '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>'
         : '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>';
     }
+  }
+
+  function toggleThemeAnimated(triggerEl) {
+    const cur = document.documentElement.getAttribute("data-theme") || "dark";
+    const next = cur === "dark" ? "light" : "dark";
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced || typeof document.startViewTransition !== "function") {
+      applyTheme(next);
+      return;
+    }
+    if (triggerEl) {
+      const rect = triggerEl.getBoundingClientRect();
+      document.documentElement.style.setProperty("--vt-x", `${Math.round(rect.left + rect.width / 2)}px`);
+      document.documentElement.style.setProperty("--vt-y", `${Math.round(rect.top + rect.height / 2)}px`);
+    }
+    document.startViewTransition(() => applyTheme(next));
   }
 
   function switchView(view, updateHash = true) {
@@ -183,31 +226,49 @@
   function filteredAuditRows() {
     const res = state.auditResult;
     if (!res) return [];
-    const q = state.auditSearch.trim().toLowerCase();
     return res.summary.rows.filter((r) => {
       if (state.closureFilter !== "all" && r.closure_category !== state.closureFilter) return false;
       if (state.lossesOnly && r.result !== "loss") return false;
-      if (q && !String(r.opponent || "").toLowerCase().includes(q)) return false;
+      if (state.auditSearch && !matchesForgivingSearch(`${r.opponent || ""} ${r.speed || ""} ${r.closure_reason || ""}`, state.auditSearch)) return false;
       return true;
     });
+  }
+
+  function rowSelectionKey(r, idx) {
+    return `${r.platform || ""}:${r.date || ""}:${r.opponent || ""}:${r.game_url || idx}`;
+  }
+
+  function updateSelectionToolbar() {
+    const bar = el("selectionToolbar");
+    const badge = el("selectionStackBadge");
+    const count = state.selectedRowKeys.size;
+    if (badge) badge.textContent = `${count} selected`;
+    if (bar) bar.hidden = count === 0;
   }
 
   function renderAuditTableRows() {
     const rows = filteredAuditRows();
     const tbody = el("auditTableBody");
     const emptyEl = el("auditEmptyFiltered");
+    const countEl = el("auditMatchCount");
+    if (countEl) countEl.textContent = `${rows.length} row${rows.length === 1 ? "" : "s"}`;
 
     if (!rows.length) {
       tbody.innerHTML = "";
       emptyEl.style.display = "block";
+      const selAll = el("auditSelectAll");
+      if (selAll) selAll.checked = false;
+      updateSelectionToolbar();
       return;
     }
     emptyEl.style.display = "none";
 
     tbody.innerHTML = rows.map((r, idx) => {
+      const rKey = rowSelectionKey(r, idx);
+      const checked = state.selectedRowKeys.has(rKey) ? " checked" : "";
       const clsBadge = r.closure_category === "fair_play"
-        ? `<span class="badge badge-fairplay">Fair-play</span>`
-        : `<span class="badge badge-abuse">${escapeHtml(r.closure_reason || "Closed")}</span>`;
+        ? `<span class="badge badge-fairplay"><svg class="ui-icon" width="12" height="12" aria-hidden="true"><use href="#sprite-verdict-seal"/></svg> Fair-play</span>`
+        : `<span class="badge badge-abuse"><svg class="ui-icon" width="12" height="12" aria-hidden="true"><use href="#sprite-warning-flag"/></svg> ${escapeHtml(r.closure_reason || "Closed")}</span>`;
       const deltaNum = typeof r.rating_delta === "number" ? r.rating_delta : null;
       const deltaHtml = deltaNum === null
         ? "-"
@@ -224,6 +285,7 @@
 
       return `
         <tr>
+          <td><input type="checkbox" class="audit-row-cb" data-row-idx="${idx}" data-row-key="${escapeHtml(rKey)}" aria-label="Select game vs ${escapeHtml(r.opponent)}"${checked}></td>
           <td class="mono nowrap">${escapeHtml(r.date || "-")}</td>
           <td class="nowrap">${oppHtml}</td>
           <td style="text-transform:capitalize;">${escapeHtml(r.speed || "-")}</td>
@@ -231,7 +293,7 @@
           <td style="text-transform:capitalize;">${escapeHtml(r.result || "-")}</td>
           <td class="mono nowrap">${escapeHtml(ratingsTxt)}</td>
           <td class="nowrap">${deltaHtml}</td>
-          <td class="nowrap"><button type="button" class="btn btn-sm" data-analyze-idx="${idx}">Analyze game</button></td>
+          <td class="nowrap"><button type="button" class="btn btn-sm btn-ghost" data-analyze-idx="${idx}">Analyze game</button></td>
         </tr>
       `;
     }).join("");
@@ -242,6 +304,34 @@
         handoffGameToAnalyzer(row);
       });
     });
+
+    const cbs = Array.from(tbody.querySelectorAll(".audit-row-cb"));
+    cbs.forEach((cb) => {
+      cb.addEventListener("click", (evt) => {
+        const idx = Number(cb.dataset.rowIdx);
+        if (evt.shiftKey && state.lastCheckedRowIdx !== null) {
+          const lo = Math.min(state.lastCheckedRowIdx, idx);
+          const hi = Math.max(state.lastCheckedRowIdx, idx);
+          for (let i = lo; i <= hi; i++) {
+            const k = cbs[i].dataset.rowKey;
+            if (cb.checked) state.selectedRowKeys.add(k);
+            else state.selectedRowKeys.delete(k);
+            cbs[i].checked = cb.checked;
+          }
+        } else {
+          if (cb.checked) state.selectedRowKeys.add(cb.dataset.rowKey);
+          else state.selectedRowKeys.delete(cb.dataset.rowKey);
+        }
+        state.lastCheckedRowIdx = idx;
+        const selAll = el("auditSelectAll");
+        if (selAll) selAll.checked = cbs.length > 0 && cbs.every((c) => c.checked);
+        updateSelectionToolbar();
+      });
+    });
+
+    const selAll = el("auditSelectAll");
+    if (selAll) selAll.checked = cbs.length > 0 && cbs.every((c) => c.checked);
+    updateSelectionToolbar();
   }
 
   function loadSampleAudit() {
@@ -322,11 +412,115 @@
     renderAuditResults();
   }
 
+  function setScanStep(activeStep) {
+    const order = ["profile", "archives", "opponents", "summary"];
+    const activeIdx = order.indexOf(activeStep);
+    document.querySelectorAll("#scanStepper .step-item").forEach((li) => {
+      const idx = order.indexOf(li.dataset.step);
+      li.classList.toggle("is-done", activeIdx > idx || activeStep === "done");
+      li.classList.toggle("is-active", idx === activeIdx && activeStep !== "done");
+    });
+  }
+
+  function validateUsernameInput(showEmptyError = false) {
+    const input = el("auditUsername");
+    const fb = el("usernameFeedback");
+    const val = input.value.trim();
+    if (!val) {
+      input.classList.remove("is-valid");
+      input.classList.toggle("is-invalid", showEmptyError);
+      fb.textContent = showEmptyError ? "Enter a Chess.com or Lichess username to scan." : "";
+      fb.className = showEmptyError ? "inline-feedback is-error" : "inline-feedback";
+      return false;
+    }
+    if (!HANDLE_RE.test(val)) {
+      input.classList.remove("is-valid");
+      input.classList.add("is-invalid");
+      fb.textContent = "Handles use 2-32 letters, numbers, underscores, or hyphens.";
+      fb.className = "inline-feedback is-error";
+      return false;
+    }
+    input.classList.remove("is-invalid");
+    input.classList.add("is-valid");
+    fb.textContent = `Ready to scan ${val} on ${state.platform === "chesscom" ? "Chess.com" : "Lichess"}`;
+    fb.className = "inline-feedback is-valid";
+    return true;
+  }
+
+  function updateFilterStackBadge() {
+    const badge = el("activeFilterStack");
+    const tcFb = el("tcFeedback");
+    const missing = 6 - state.timeControls.size;
+    if (tcFb) {
+      tcFb.textContent = state.timeControls.size === 0 ? "Select at least one time control." : "";
+      tcFb.className = state.timeControls.size === 0 ? "inline-feedback is-error" : "inline-feedback";
+    }
+    if (badge) {
+      if (missing > 0) {
+        badge.style.display = "inline-flex";
+        badge.textContent = `${state.timeControls.size}/6 speeds`;
+      } else {
+        badge.style.display = "none";
+      }
+    }
+  }
+
+  function loadRecentScans() {
+    try {
+      const raw = localStorage.getItem(RECENT_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.slice(0, 5) : [];
+    } catch (_err) {
+      return [];
+    }
+  }
+
+  function saveRecentScan(entry) {
+    try {
+      const list = loadRecentScans().filter(
+        (x) => !(x.platform === entry.platform && String(x.username || "").toLowerCase() === String(entry.username || "").toLowerCase())
+      );
+      list.unshift(entry);
+      localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 5)));
+    } catch (_err) {
+      /* Ignore storage quota errors */
+    }
+    renderRecentScans();
+  }
+
+  function renderRecentScans() {
+    const bar = el("recentScansBar");
+    if (!bar) return;
+    const list = loadRecentScans();
+    if (!list.length) {
+      bar.style.display = "none";
+      return;
+    }
+    bar.style.display = "flex";
+    bar.innerHTML = `<span>Recent:</span>` + list.map((item, idx) =>
+      `<button type="button" class="recent-chip" data-recent-idx="${idx}">${escapeHtml(item.username)} (${item.platform === "chesscom" ? "CC" : "Li"}, ${item.games}g)</button>`
+    ).join("");
+    bar.querySelectorAll("[data-recent-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = list[Number(btn.dataset.recentIdx)];
+        if (!item) return;
+        state.platform = item.platform;
+        document.querySelectorAll("[data-platform]").forEach((b) => {
+          b.setAttribute("aria-pressed", b.dataset.platform === item.platform ? "true" : "false");
+        });
+        el("auditUsername").value = item.username;
+        validateUsernameInput();
+        el("auditUsername").focus();
+      });
+    });
+  }
+
   async function startLiveScan(evt) {
     evt.preventDefault();
+    if (!validateUsernameInput(true)) return;
     const username = el("auditUsername").value.trim();
-    if (!username) return;
     if (state.timeControls.size === 0) {
+      updateFilterStackBadge();
       el("auditStatus").textContent = "Select at least one time control before scanning.";
       el("auditStatus").className = "status-msg error";
       return;
@@ -335,12 +529,21 @@
     if (state.scanController) state.scanController.stop();
     const ctrl = window.ChessAuditClient.createScanController();
     state.scanController = ctrl;
+    state.selectedRowKeys.clear();
+    state.lastCheckedRowIdx = null;
+    updateSelectionToolbar();
 
     el("scanProgress").classList.add("active");
+    el("auditSkeleton").style.display = "grid";
+    el("auditResultsWrap").style.display = "none";
+    el("auditInitialEmpty").style.display = "none";
+    el("sampleUnavailablePanel").style.display = "none";
     el("startScanBtn").disabled = true;
     el("pauseScanBtn").textContent = "Pause";
     el("auditStatus").textContent = "";
     el("auditStatus").className = "status-msg";
+    el("progressFill").style.transform = "scaleX(0.06)";
+    setScanStep("profile");
 
     try {
       const opts = {
@@ -352,8 +555,11 @@
         onProgress: ({ label, done, total }) => {
           el("progressLabel").textContent = label;
           el("progressMeta").textContent = `${done} / ${total}`;
-          const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 8;
-          el("progressFill").style.width = `${pct}%`;
+          const ratio = total > 0 ? Math.min(1, done / total) : 0.08;
+          el("progressFill").style.transform = `scaleX(${ratio.toFixed(3)})`;
+          const low = String(label || "").toLowerCase();
+          if (low.includes("opponent") || low.includes("profile")) setScanStep("opponents");
+          else if (low.includes("archive") || low.includes("game")) setScanStep("archives");
         },
         onStatus: (msg) => {
           el("auditStatus").textContent = msg;
@@ -364,7 +570,9 @@
         ? await window.ChessAuditClient.scanChessCom(opts, ctrl)
         : await window.ChessAuditClient.scanLichess(opts, ctrl);
 
+      setScanStep("summary");
       const summary = window.ChessAuditClient.summarizeAudit(raw.games, false);
+      state.lastScannedHandle = raw.username;
       state.auditResult = {
         platform: raw.platform,
         username: raw.username,
@@ -373,12 +581,16 @@
         behavioralSignals: raw.behavioralSignals,
         summary
       };
+      el("auditSkeleton").style.display = "none";
       renderAuditResults();
       refreshCacheStats();
-      el("progressFill").style.width = "100%";
+      saveRecentScan({ platform: raw.platform, username: raw.username, games: summary.totalGamesScanned, ts: Date.now() });
+      el("progressFill").style.transform = "scaleX(1)";
+      setScanStep("done");
       el("progressLabel").textContent = "Scan complete";
       el("auditStatus").textContent = `Scanned ${summary.totalGamesScanned} games (${raw.cacheHits} cached opponent profiles).`;
     } catch (err) {
+      el("auditSkeleton").style.display = "none";
       if (err.name === "AbortError") {
         el("auditStatus").textContent = "Scan stopped.";
       } else {
@@ -770,8 +982,80 @@
 
   /* ================= VIEW 3: CHEAT METER ================= */
 
+  function updatePgnLivePreview(pgnText) {
+    const strip = el("pgnLivePreview");
+    const badge = el("pgnDetectBadge");
+    const raw = String(pgnText || "").trim();
+    if (!raw) {
+      if (strip) strip.style.display = "none";
+      if (badge) badge.style.display = "none";
+      return;
+    }
+    const header = (k) => {
+      const m = new RegExp(`\\[${k}\\s+"([^"]*)"\\]`).exec(raw);
+      return m ? m[1] : "";
+    };
+    const w = header("White");
+    const b = header("Black");
+    const wElo = header("WhiteElo");
+    const bElo = header("BlackElo");
+    const tc = header("TimeControl");
+    const hasClk = /\[%clk\s+\d+:\d+:\d+/.test(raw);
+    const moveNums = raw.match(/\b\d+\.(?!\.)/g) || [];
+    const lastHandle = (state.lastScannedHandle || (state.auditResult && state.auditResult.username) || "").toLowerCase();
+    if (lastHandle) {
+      if (w && w.toLowerCase() === lastHandle && state.perspective !== "white") {
+        state.perspective = "white";
+        syncPerspectiveButtons();
+      } else if (b && b.toLowerCase() === lastHandle && state.perspective !== "black") {
+        state.perspective = "black";
+        syncPerspectiveButtons();
+      }
+    }
+    if (badge) {
+      badge.style.display = "inline-block";
+      badge.textContent = moveNums.length ? `PGN · ${moveNums.length} moves` : "PGN text";
+    }
+    if (strip) {
+      strip.style.display = "flex";
+      strip.innerHTML = `
+        <span><strong>Live preview:</strong> ${escapeHtml(w || "White")}${wElo ? ` (${escapeHtml(wElo)})` : ""} vs ${escapeHtml(b || "Black")}${bElo ? ` (${escapeHtml(bElo)})` : ""}</span>
+        <span class="mono">TC: ${escapeHtml(tc || "Unknown")}</span>
+        <span class="mono">Moves: ${moveNums.length || "?"}</span>
+        <span class="badge ${hasClk ? "badge-low" : "badge-neutral"}">${hasClk ? "[%clk] present" : "No [%clk]"}</span>
+      `;
+    }
+  }
+
+  function validateGameUrlInput() {
+    const val = el("gameUrlInput").value.trim();
+    const fb = el("urlValidationMsg");
+    const badge = el("pgnDetectBadge");
+    if (!val) {
+      fb.textContent = "";
+      fb.className = "inline-feedback";
+      if (badge && state.inputTab === "url") badge.style.display = "none";
+      return false;
+    }
+    if (/^https?:\/\/lichess\.org\/([a-zA-Z0-9]{8})/.test(val)) {
+      fb.textContent = "Valid Lichess game URL detected.";
+      fb.className = "inline-feedback is-valid";
+      if (badge) { badge.style.display = "inline-block"; badge.textContent = "Lichess URL"; }
+      return true;
+    }
+    if (/chess\.com/i.test(val)) {
+      fb.textContent = "Chess.com game URLs block browser CORS. Paste the game PGN in the Paste PGN tab instead.";
+      fb.className = "inline-feedback is-error";
+      if (badge) { badge.style.display = "inline-block"; badge.textContent = "Use PGN paste"; }
+      return false;
+    }
+    fb.textContent = "Enter a Lichess game URL (e.g. https://lichess.org/AbCdEfGh).";
+    fb.className = "inline-feedback is-error";
+    return false;
+  }
+
   function pawnSilhouetteSvg(cls, width, height) {
-    return `<svg class="${cls}" width="${width}" height="${height}" viewBox="0 0 24 30" fill="currentColor" aria-hidden="true"><circle cx="12" cy="7.2" r="4.1"/><path d="M8.5 12.2h7c.6 0 1 .4 1 1s-.4 1-1 1h-.6c.7 3.8 2 6.8 3.6 9.1.4.6 0 1.4-.7 1.4H6.2c-.7 0-1.1-.8-.7-1.4 1.6-2.3 2.9-5.3 3.6-9.1h-.6c-.6 0-1-.4-1-1s.4-1 1-1Z"/><rect x="4.5" y="25.5" width="15" height="2.7" rx="1.2"/></svg>`;
+    return `<svg class="${cls}" width="${width}" height="${height}" aria-hidden="true"><use href="#sprite-pawn"/></svg>`;
   }
 
   function renderPawnGrid(total, litIdx, litClass, colsClass, ariaLabel) {
@@ -1004,13 +1288,21 @@
 
   /* ================= VIEW 4: HALL OF SHAME ================= */
 
+  const HOS_CATEGORY_SPRITES = {
+    "Bathroom Phone": "#sprite-cat-phone",
+    "Hidden Device": "#sprite-cat-device",
+    "Remote / Coded": "#sprite-cat-remote",
+    "Paperwork": "#sprite-cat-paperwork",
+    "Online": "#sprite-cat-online",
+    "Unsolved": "#sprite-cat-unsolved"
+  };
+
   function filterAndSortHallOfShame(entries, category, query, sortMode) {
-    const q = String(query || "").trim().toLowerCase();
     const filtered = (entries || []).filter((e) => {
       if (category && category !== "All" && e.category !== category) return false;
-      if (q) {
-        const hay = `${e.name || ""} ${e.countryOrEvent || ""} ${e.story || ""} ${e.howTheyCheated || ""} ${e.verdict || ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+      if (query) {
+        const hay = `${e.name || ""} ${e.countryOrEvent || ""} ${e.story || ""} ${e.howTheyCheated || ""} ${e.verdict || ""}`;
+        if (!matchesForgivingSearch(hay, query)) return false;
       }
       return true;
     });
@@ -1073,12 +1365,13 @@
         return href ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(s.label)}</a>` : "";
       }).filter(Boolean).join("");
 
+      const catSprite = HOS_CATEGORY_SPRITES[e.category] || "#sprite-cat-unsolved";
       return `
         <article class="hos-card${unsolved ? " is-unsolved" : ""}">
           <div class="hos-card-head">
             <div class="hos-card-badges">
               <span class="badge badge-neutral mono">${escapeHtml(e.era)}</span>
-              <span class="badge badge-elevated">${escapeHtml(e.category)}</span>
+              <span class="badge badge-elevated"><svg class="ui-icon" width="12" height="12" aria-hidden="true"><use href="${catSprite}"/></svg> ${escapeHtml(e.category)}</span>
             </div>
             <span class="badge ${verdictCls}">${escapeHtml(e.verdictBadge)}</span>
           </div>
@@ -1102,8 +1395,10 @@
 
   function renderShowcase() {
     const data = window.SHOWCASE_DATA;
-    el("showcaseCards").innerHTML = data.games.map((g) => {
+    const pieceEmblems = ["#sprite-knight", "#sprite-rook", "#sprite-king"];
+    el("showcaseCards").innerHTML = data.games.map((g, idx) => {
       const tierCls = g.suspicion_tier === "High" ? "badge-high" : "badge-low";
+      const emblem = pieceEmblems[idx % pieceEmblems.length];
       const sparkMoves = g.moves.slice(0, 20);
       const step = 260 / Math.max(1, sparkMoves.length);
       const barW = Math.max(6, step * 0.72);
@@ -1117,7 +1412,10 @@
         <article class="showcase-card">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <span class="badge ${tierCls}">${escapeHtml(g.suspicion_tier)} (${g.suspicion_score_pct}%)</span>
-            <span class="mono" style="font-size:0.78rem;color:var(--text-muted);">${escapeHtml(g.time_control)}</span>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="mono" style="font-size:0.78rem;color:var(--text-muted);">${escapeHtml(g.time_control)}</span>
+              <svg class="showcase-piece-emblem" width="16" height="20" aria-hidden="true"><use href="${emblem}"/></svg>
+            </div>
           </div>
           <div>
             <h3>${escapeHtml(g.title)}</h3>
@@ -1127,7 +1425,7 @@
           <p>${escapeHtml(g.description)}</p>
           <div class="showcase-footer">
             <span class="mono" style="font-size:0.78rem;color:var(--text-muted);">CV ${g.time_cv} | ${g.white_elo} Elo</span>
-            <button type="button" class="btn btn-sm btn-primary" data-showcase-id="${escapeHtml(g.id)}">Open in Analyzer</button>
+            <button type="button" class="btn btn-sm" data-showcase-id="${escapeHtml(g.id)}">Open in Analyzer</button>
           </div>
         </article>
       `;
@@ -1177,18 +1475,54 @@
 
   /* ================= INIT ================= */
 
+  function bindHoldToConfirm(btn, onConfirm) {
+    if (!btn) return;
+    let timer = null;
+    const cancel = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      btn.classList.remove("is-holding");
+    };
+    const start = () => {
+      if (timer) return;
+      btn.classList.add("is-holding");
+      timer = setTimeout(() => {
+        timer = null;
+        btn.classList.remove("is-holding");
+        onConfirm();
+      }, 1100);
+    };
+    btn.addEventListener("pointerdown", start);
+    btn.addEventListener("pointerup", cancel);
+    btn.addEventListener("pointerleave", cancel);
+    btn.addEventListener("pointercancel", cancel);
+    btn.addEventListener("keydown", (e) => {
+      if ((e.key === " " || e.key === "Enter") && !e.repeat) {
+        e.preventDefault();
+        start();
+      }
+    });
+    btn.addEventListener("keyup", (e) => {
+      if (e.key === " " || e.key === "Enter") cancel();
+    });
+    btn.addEventListener("blur", cancel);
+  }
+
   function init() {
     try {
       applyTheme(localStorage.getItem(THEME_KEY) || "dark");
       el("contactInput").value = localStorage.getItem(CONTACT_KEY) || "";
+      const savedPlat = localStorage.getItem(PLATFORM_KEY);
+      if (savedPlat === "chesscom" || savedPlat === "lichess") {
+        state.platform = savedPlat;
+        document.querySelectorAll("[data-platform]").forEach((b) => {
+          b.setAttribute("aria-pressed", b.dataset.platform === savedPlat ? "true" : "false");
+        });
+      }
     } catch (_err) {
       applyTheme("dark");
     }
 
-    el("themeToggle").addEventListener("click", () => {
-      const cur = document.documentElement.getAttribute("data-theme") || "dark";
-      applyTheme(cur === "dark" ? "light" : "dark");
-    });
+    el("themeToggle").addEventListener("click", () => toggleThemeAnimated(el("themeToggle")));
 
     document.querySelectorAll(".nav-tab").forEach((btn) => {
       btn.addEventListener("click", () => switchView(btn.dataset.view));
@@ -1197,15 +1531,20 @@
     document.querySelectorAll("[data-platform]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.platform = btn.dataset.platform;
+        try { localStorage.setItem(PLATFORM_KEY, state.platform); } catch (_err) { /* ignore */ }
         document.querySelectorAll("[data-platform]").forEach((b) => {
           b.setAttribute("aria-pressed", b === btn ? "true" : "false");
         });
+        if (el("auditUsername").value.trim()) validateUsernameInput();
       });
     });
+
+    el("auditUsername").addEventListener("input", () => validateUsernameInput(false));
 
     el("advancedToggle").addEventListener("click", () => {
       const drawer = el("advancedDrawer");
       const open = drawer.classList.toggle("open");
+      drawer.hidden = !open;
       el("advancedToggle").setAttribute("aria-expanded", open ? "true" : "false");
       el("advancedCaret").textContent = open ? "-" : "+";
     });
@@ -1229,6 +1568,7 @@
           state.timeControls.add(tc);
           btn.setAttribute("aria-pressed", "true");
         }
+        updateFilterStackBadge();
       });
     });
 
@@ -1236,11 +1576,69 @@
       try { localStorage.setItem(CONTACT_KEY, el("contactInput").value.trim()); } catch (_err) { /* ignore */ }
     });
 
-    el("clearCacheBtn").addEventListener("click", () => {
+    bindHoldToConfirm(el("clearCacheBtn"), () => {
       window.ChessAuditClient.clearCache();
       refreshCacheStats();
       el("auditStatus").textContent = "Local opponent profile cache cleared.";
     });
+
+    el("auditSelectAll").addEventListener("change", (e) => {
+      const rows = filteredAuditRows();
+      rows.forEach((r, idx) => {
+        const k = rowSelectionKey(r, idx);
+        if (e.target.checked) state.selectedRowKeys.add(k);
+        else state.selectedRowKeys.delete(k);
+      });
+      renderAuditTableRows();
+    });
+
+    el("exportSelectedCsvBtn").addEventListener("click", () => {
+      const selected = filteredAuditRows().filter((r, idx) => state.selectedRowKeys.has(rowSelectionKey(r, idx)));
+      if (!selected.length) return;
+      const csv = window.ChessAuditClient.formatAuditCsv(selected);
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `ban_audit_selected_${selected.length}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    el("copySelectedUrlsBtn").addEventListener("click", async () => {
+      const urls = filteredAuditRows()
+        .filter((r, idx) => state.selectedRowKeys.has(rowSelectionKey(r, idx)))
+        .map((r) => r.game_url)
+        .filter(Boolean);
+      if (!urls.length) return;
+      try {
+        await navigator.clipboard.writeText(urls.join("\n"));
+        el("auditStatus").textContent = `Copied ${urls.length} game URL${urls.length === 1 ? "" : "s"} to clipboard.`;
+      } catch (_err) {
+        el("auditStatus").textContent = `${urls.length} game URL(s) ready (clipboard permission blocked).`;
+      }
+    });
+
+    el("clearSelectionBtn").addEventListener("click", () => {
+      state.selectedRowKeys.clear();
+      state.lastCheckedRowIdx = null;
+      renderAuditTableRows();
+    });
+
+    el("auditResetFiltersBtn").addEventListener("click", () => {
+      state.closureFilter = "all";
+      state.lossesOnly = false;
+      state.auditSearch = "";
+      el("lossesOnlyToggle").checked = false;
+      el("opponentSearch").value = "";
+      document.querySelectorAll("[data-closure]").forEach((b) => {
+        b.setAttribute("aria-pressed", b.dataset.closure === "all" ? "true" : "false");
+      });
+      renderAuditTableRows();
+    });
+
+    el("pgnInput").addEventListener("input", (e) => updatePgnLivePreview(e.target.value));
+    el("gameUrlInput").addEventListener("input", validateGameUrlInput);
 
     el("auditForm").addEventListener("submit", startLiveScan);
     el("loadSampleAuditBtn").addEventListener("click", () => loadRealSampleAudit(state.samplePlatform));
@@ -1327,6 +1725,7 @@
       const text = await file.text();
       el("pgnInput").value = text;
       setInputTab("paste");
+      updatePgnLivePreview(text);
       el("analyzerStatus").textContent = `Loaded ${file.name}. Click Analyze Game.`;
     });
 
@@ -1346,6 +1745,7 @@
           return;
         }
         el("analyzerStatus").textContent = "Fetching Lichess PGN...";
+        el("analyzerSkeleton").style.display = "grid";
         try {
           const r = await fetch(`https://lichess.org/game/export/${lm[1]}?clocks=true&evals=false`, {
             headers: { Accept: "application/x-chess-pgn" }
@@ -1353,10 +1753,13 @@
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           const pgn = await r.text();
           el("pgnInput").value = pgn;
+          updatePgnLivePreview(pgn);
           await analyzePgnInput(pgn);
         } catch (err) {
           el("analyzerStatus").textContent = `Could not fetch URL (${err.message}). Paste the PGN text instead.`;
           el("analyzerStatus").className = "status-msg error";
+        } finally {
+          el("analyzerSkeleton").style.display = "none";
         }
         return;
       }
@@ -1402,6 +1805,7 @@
     });
 
     refreshCacheStats();
+    renderRecentScans();
     renderCheatMeter();
     renderHallOfShame();
     renderShowcase();
