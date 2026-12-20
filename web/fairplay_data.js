@@ -39,18 +39,20 @@ window.FAIRPLAY_DATA = {
     },
     community_benchmark: {
       ratio: "1 in 38",
+      ratioDenominator: 38,
       avgPct: 2.6,
-      players: 16335,
-      playersFacedBannedPct: 21,
-      otherClosureRatio: "1 in 38",
-      checks: 17252,
-      gamesLabel: "65.5m",
-      opponentsLabel: "44m",
-      updated: "18 Dec, 12:46",
+      players: 16685,
+      playersFacedBannedPct: 95,
+      otherClosureRatio: "1 in 39",
+      otherClosureDenominator: 39,
+      checks: 17642,
+      gamesLabel: "66.2m",
+      opponentsLabel: "44.6m",
+      updated: "19 Dec, 21:54",
       label: "Independent, self-selected sample",
       source: {
         label: "ChessCheaters.com Cheat Meter",
-        date: "18 Dec, 12:46",
+        date: "19 Dec, 21:54",
         url: "https://chesscheaters.com/cheat-meter"
       }
     }
@@ -207,14 +209,14 @@ window.FAIRPLAY_DATA = {
       label: "ChessCheaters.com Cheat Meter",
       url: "https://chesscheaters.com/cheat-meter"
     },
-    updated: "18 Dec, 12:46",
+    updated: "19 Dec, 21:54",
     rates: [
-      { speed: "UltraBullet", ratePct: 4.1, players: 470 },
-      { speed: "Classical", ratePct: 4.0, players: 600 },
-      { speed: "Daily", ratePct: 3.3, players: 2014 },
-      { speed: "Rapid", ratePct: 3.2, players: 12373 },
-      { speed: "Bullet", ratePct: 2.6, players: 7635 },
-      { speed: "Blitz", ratePct: 2.5, players: 10895 }
+      { speed: "UltraBullet", ratePct: 4.2, players: 479 },
+      { speed: "Classical", ratePct: 4.0, players: 606 },
+      { speed: "Daily", ratePct: 3.3, players: 2039 },
+      { speed: "Rapid", ratePct: 3.2, players: 12614 },
+      { speed: "Bullet", ratePct: 2.6, players: 7776 },
+      { speed: "Blitz", ratePct: 2.5, players: 11104 }
     ]
   },
   detectionSpeed: {

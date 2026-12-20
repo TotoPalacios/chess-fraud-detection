@@ -1,0 +1,123 @@
+# FairPlay Studio - Design System (`DESIGN.md`)
+
+## Concept Card
+
+```text
+Idea:        Forensic broadsheet for online chess integrity: official moderation ledgers, live opponent audits, and documented cheating cases in one matte-obsidian workspace.
+Metaphor:    An arbiter's forensic ledger and tournament wallchart printed in condensed display ink on matte obsidian (or warm archival paper in light mode).
+Signature:   Cheat Meter pawn pictogram grid (38 / 39 inline SVG pawns with 1 lit in signal crimson / crisp white) paired with a glowing 95% SVG donut gauge that sweeps calmly on view entry.
+Emotion:     Immediate editorial authority within 3 seconds: serious, empirical, unmistakably about chess fair play rather than generic SaaS analytics.
+Motion verb: "Register like a tournament clock": crisp 180-520ms cubic-bezier(0.22, 1, 0.36, 1) sweeps on entry; quiet, tactile border/fill responses on pointer hover; zero idle noise under prefers-reduced-motion.
+Screenshot:  Cheat Meter desktop hero at 1440px: condensed headline "HOW COMMON IS CHEATING IN ONLINE CHESS?" above the 1 IN 38 pawn pictogram broadsheet card and 95% / 1 IN 39 companion row.
+```
+
+## Target Viewport & Constraints
+
+- **Primary target:** Desktop `1440px` (secondary `1280px`). Mobile/tablet optimization is intentionally deferred.
+- **Stack:** Zero-build static HTML, CSS, inline SVG, and vanilla JS inside `web/`. Works identically via `python src/web_server.py` and offline `file://` preview.
+- **Native cursor:** Preserved everywhere.
+
+## Palette by Role
+
+### Dark Theme (Default: Matte Obsidian)
+| Role | Token | Hex / Value | Usage |
+|---|---|---|---|
+| Ground | `--bg` | `#0E0E0E` | Primary page canvas |
+| Ground Subtle | `--bg-subtle` | `#141414` | Inputs, tracks, recessed panels |
+| Surface | `--surface` | `#171717` | Broadsheet cards and containers |
+| Surface Elevated | `--surface-elevated` | `#202020` | Active tabs, hover rows, raised buttons |
+| Ink Primary | `--text` | `#F3F1EC` | Headlines, hero figures, active labels |
+| Ink Secondary | `--text-secondary` | `#C7C3BA` | Body copy, table cells |
+| Ink Muted | `--text-muted` | `#8E8A81` | Eyebrows, footnotes, captions (AA on `#171717`) |
+| Hairline | `--border` | `rgba(243, 241, 236, 0.11)` | 1px card rules and dividers |
+| Hairline Strong | `--border-strong` | `rgba(243, 241, 236, 0.24)` | Active/hover borders and controls |
+| Signal Crimson | `--signal` | `#FF5A52` | Fair-play bans, headline accent, active pawn, donut arc, Oct-Nov spike |
+| Signal Soft | `--signal-soft` | `rgba(255, 90, 82, 0.13)` | Crimson badge tint and subtle glow |
+| Signal White | `--signal-white` | `#FFFFFF` | Secondary non-fair-play closure pawn and ratio highlight |
+| Positive / Clean | `--accent` | `#3FB984` | Wins, low suspicion, clean baseline bars |
+| Caution / Sample | `--warn` | `#E0A538` | Sample banner rule, caveats, plausible rarity |
+
+### Light Theme (Archival Warm Paper)
+| Role | Token | Hex / Value | Usage |
+|---|---|---|---|
+| Ground | `--bg` | `#F5F3EE` | Warm editorial paper ground |
+| Ground Subtle | `--bg-subtle` | `#ECE9E1` | Inputs and tracks |
+| Surface | `--surface` | `#FFFFFF` | Crisp white broadsheet cards |
+| Surface Elevated | `--surface-elevated` | `#F0EDE6` | Active controls and hover states |
+| Ink Primary | `--text` | `#141311` | Display headlines and primary numerals |
+| Ink Secondary | `--text-secondary` | `#3E3B35` | Body copy and table text |
+| Ink Muted | `--text-muted` | `#625E55` | Footnotes and metadata (AA on `#FFFFFF`) |
+| Hairline | `--border` | `rgba(20, 19, 17, 0.12)` | 1px structural rules |
+| Hairline Strong | `--border-strong` | `rgba(20, 19, 17, 0.26)` | Controls and hover emphasis |
+| Signal Crimson | `--signal` | `#D12028` | Deep print crimson for fair-play bans and hero highlights |
+| Signal White | `--signal-white` | `#141311` | High-contrast obsidian pawn for secondary closures on light paper |
+| Positive / Clean | `--accent` | `#1C6B4E` | Wins, low suspicion, clean baseline |
+| Caution / Sample | `--warn` | `#9E6307` | Caveat rules and sample tags |
+
+## Typography
+
+- **Display (`--font-display`):** `"Barlow Condensed", "Arial Narrow", "Roboto Condensed", "Impact", sans-serif` (Google Fonts `Barlow Condensed:wght@600;700;800` with condensed system fallback so `file://` offline previews hold the exact tall poster proportions). Used for uppercase editorial headlines, massive tabular ratios (`1 IN 38`, `95%`, `435,910`), and card titles.
+  - Hero headline: `clamp(3.2rem, 5.2vw, 4.9rem)`, `line-height: 0.92`, `letter-spacing: -0.02em`, `text-transform: uppercase`.
+  - Massive stat ratio: `clamp(3.6rem, 5.4vw, 5.2rem)`, `line-height: 0.9`, `font-variant-numeric: tabular-nums`.
+- **Body & UI (`--font-sans`):** `system-ui, -apple-system, "Segoe UI", Roboto, sans-serif` at `15px` (`line-height: 1.52`, measure `<= 64ch`).
+- **Mono Metadata (`--font-mono`):** `ui-monospace, SFMono-Regular, Menlo, Consolas, monospace` with `font-variant-numeric: tabular-nums` for eyebrows, dates, Elo ratings, Z-scores, and sample counts.
+
+## Grid, Radius & Hairline Rhythm
+
+- **Desktop Container:** `max-width: 1280px`, `padding: 36px 32px 72px`.
+- **Radius Rule:** Crisp editorial geometry: `4px` (`--radius-sm`) for buttons/inputs/pills, `8px` (`--radius-md`) for panels/cards. Zero soft SaaS `20px` bubbles or blurred drop shadows.
+- **Section Rhythm (varied layout families):**
+  1. **Cheat Meter Hero:** Left-aligned condensed display headline + compact 2-line intro.
+  2. **Signature Broadsheet Band:** Full-width `1 IN 38` feature card with 2x19 SVG pawn grid, followed by an asymmetric 2-column companion row (`95%` glowing donut gauge | `1 IN 39` 39-pawn grid).
+  3. **Official Platform Evidence Band:** 3-column hairline-divided editorial ledger (Chess.com Jan 2026 active rate | Chess.com Nov 2026 closures | Lichess 2025 fair-play actions) separated by vertical rules rather than identical floating boxes.
+  4. **Monthly Closures Chart:** Full-width inline SVG bar chart (`Jan-Nov 2026`) with crisp baseline, Oct-Nov signal crimson highlight, and structured tabular tooltip bar below.
+  5. **Time-Control & Detection Speed Split:** 2-column asymmetric split (left: horizontal time-control bars; right: stacked 4-metric detection speed ledger).
+  6. **Methodology Debrief & Caveats:** 5-step horizontal numbered pipeline strip + 2-column mode comparison + understated caveats footer.
+
+## Composition Wireframe (Cheat Meter, 1440px)
+
+```text
++----------------------------------------------------------------------------------+
+| [Mark] FAIRPLAY STUDIO   [Audit | Analyzer | Cheat Meter | Hall of Shame | Show] |
++----------------------------------------------------------------------------------+
+|                                                                                  |
+|  FORENSIC INTEGRITY MONITOR                                                      |
+|  HOW COMMON IS CHEATING                                                          |
+|  IN ONLINE CHESS?                                                                |
+|  Published platform closures vs. independent community checks.                   |
+|                                                                                  |
+|  +----------------------------------------------------------------------------+  |
+|  | FOR THE AVERAGE PLAYER                     INDEPENDENT, SELF-SELECTED      |  |
+|  |   1 IN 38                                                                  |  |
+|  |   opponents was later banned for fair play violations                      |  |
+|  |   [p][p][p][p][p][p][p][p][p][p][p][p][p][p][p][p][p][p][p]  (19)          |  |
+|  |   [p][p][p][p][p][p][p][p][p][p][p][p][p][p][p][p][p][p][*]  (19, 1 lit)   |  |
+|  |   2.6% of opponents · average across 16,685 players                        |  |
+|  +----------------------------------------------------------------------------+  |
+|  +-----------------------------------+  +-------------------------------------+  |
+|  |     ( 95% )  [glowing crimson     |  |  1 IN 39                            |  |
+|  |               SVG donut ring]     |  |  closed for another reason          |  |
+|  |  of players faced at least one    |  |  [13x3 pawn grid, 1 crisp white]    |  |
+|  |  opponent later banned            |  |  17,642 checks · 66.2m games        |  |
+|  +-----------------------------------+  +-------------------------------------+  |
+|                                                                                  |
+|  OFFICIAL PLATFORM EVIDENCE                                                      |
+|  0.52% ACTIVE CLOSURE RATE   |   435,910 NOV 2026 CLOSURES   |   191,508 LICHESS |
+|                                                                                  |
+|  [ CHESS.COM 2026 MONTHLY FAIR PLAY CLOSURES - INLINE SVG BAR CHART ]            |
+|  [ TIME CONTROLS HORIZONTAL BARS ]  |  [ DETECTION SPEED LEDGER ]                |
+|  [ METHODOLOGY DEBRIEF (5-STEP PIPELINE + BROWSER VS DESKTOP) ]                  |
+|  [ CAVEATS FOOTER ]                                                              |
++----------------------------------------------------------------------------------+
+```
+
+## Motion Language
+
+- **Signature Moment:** On entering `#view-cheatmeter`, the 95% SVG donut ring sweeps from `0` to `95%` (`620ms cubic-bezier(0.22, 1, 0.36, 1)`) and the highlighted signal pawn gently settles in (`260ms` delay) with a soft crimson halo.
+- **Interactive Feedback:** Primary buttons invert/shift crisply (`140ms`); nav tabs and filter chips transition border + background; SVG bars highlight cleanly on hover/keyboard focus.
+- **Reduced Motion:** `@media (prefers-reduced-motion: reduce)` disables all transitions, animations, and stroke sweeps so every element renders in its final resting state immediately.
+
+## Genericness Check
+
+- *Would a generic model land here?* A generic model produces rounded dark-blue SaaS KPI cards with purple gradients and `Inter` at uniform sizes.
+- *What we changed to break out:* Condensed uppercase display type (`Barlow Condensed`) at `4.9rem` paired with matte obsidian `#0E0E0E`, sharp `4px/8px` hairline geometry, bespoke inline SVG pawn pictogram grids (`38` and `39` individual silhouettes) and glowing `95%` donut gauge, hairline-divided official platform ledger, and a true warm-paper archival light mode.

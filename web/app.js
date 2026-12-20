@@ -73,6 +73,9 @@
     document.querySelectorAll(".view-panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === `view-${target}`);
     });
+    if (target === "cheatmeter") {
+      animateCheatMeterDonut();
+    }
     if (updateHash && history && history.replaceState) {
       history.replaceState(null, "", `#${target}`);
     }
@@ -767,6 +770,37 @@
 
   /* ================= VIEW 3: CHEAT METER ================= */
 
+  function pawnSilhouetteSvg(cls, width, height) {
+    return `<svg class="${cls}" width="${width}" height="${height}" viewBox="0 0 24 30" fill="currentColor" aria-hidden="true"><circle cx="12" cy="7.2" r="4.1"/><path d="M8.5 12.2h7c.6 0 1 .4 1 1s-.4 1-1 1h-.6c.7 3.8 2 6.8 3.6 9.1.4.6 0 1.4-.7 1.4H6.2c-.7 0-1.1-.8-.7-1.4 1.6-2.3 2.9-5.3 3.6-9.1h-.6c-.6 0-1-.4-1-1s.4-1 1-1Z"/><rect x="4.5" y="25.5" width="15" height="2.7" rx="1.2"/></svg>`;
+  }
+
+  function renderPawnGrid(total, litIdx, litClass, colsClass, ariaLabel) {
+    let cells = "";
+    for (let i = 0; i < total; i++) {
+      const cls = i === litIdx ? `cm-pawn-svg ${litClass}` : "cm-pawn-svg cm-pawn-muted";
+      cells += `<span class="cm-pawn-cell">${pawnSilhouetteSvg(cls, 24, 30)}</span>`;
+    }
+    return `<div class="cm-pawn-grid ${colsClass}" role="img" aria-label="${escapeHtml(ariaLabel)}">${cells}</div>`;
+  }
+
+  function animateCheatMeterDonut() {
+    const arc = el("cmDonutArc");
+    if (!arc) return;
+    const targetOffset = arc.getAttribute("data-target-offset");
+    const circ = arc.getAttribute("data-circ");
+    if (!targetOffset || !circ) return;
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) {
+      arc.setAttribute("stroke-dashoffset", targetOffset);
+      return;
+    }
+    arc.style.transition = "none";
+    arc.setAttribute("stroke-dashoffset", circ);
+    void arc.getBoundingClientRect();
+    arc.style.transition = "";
+    arc.setAttribute("stroke-dashoffset", targetOffset);
+  }
+
   function formatMonthlyTooltip(m) {
     const val = (v) => (v === null || v === undefined ? "Not published" : String(v));
     const titledTxt = m.titled === null || m.titled === undefined
@@ -790,7 +824,73 @@
     if (!fp) return;
 
     const k = fp.kpis;
-    const kpiCards = [
+    const cb = k.community_benchmark;
+    const denomFp = cb.ratioDenominator || 38;
+    const denomOther = cb.otherClosureDenominator || 39;
+
+    // 1. Hero Feature Card: 1 IN 38 + 38-pawn pictogram grid
+    el("cmCommunityFeature").innerHTML = `
+      <article class="cm-feature-card">
+        <div class="cm-feature-top">
+          <span class="cm-kicker">FOR THE AVERAGE PLAYER</span>
+          <span class="badge badge-elevated">${escapeHtml(cb.label)}</span>
+        </div>
+        <div class="cm-ratio-hero"><span class="cm-one">1</span> IN ${denomFp}</div>
+        <p class="cm-feature-desc">opponents was later banned for fair play violations</p>
+        ${renderPawnGrid(denomFp, 23, "cm-pawn-signal", "cols-19", `1 in ${denomFp} opponents later banned for fair play violations`)}
+        <div class="cm-footnote">
+          <span>${cb.avgPct}% of opponents &middot; average across ${cb.players.toLocaleString("en-US")} players</span>
+          <span>Source: <a href="${escapeHtml(cb.source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(cb.source.label)}</a> (updated ${escapeHtml(cb.updated)})</span>
+        </div>
+      </article>
+    `;
+
+    // 2. Two-column Companion Row: 95% Glowing Donut Gauge | 1 IN 39 White-Pawn Card
+    const r = 58;
+    const circ = 2 * Math.PI * r;
+    const pct = Math.max(0, Math.min(100, Number(cb.playersFacedBannedPct) || 0));
+    const offset = circ - (pct / 100) * circ;
+    el("cmCompanionGrid").innerHTML = `
+      <article class="cm-companion-card">
+        <span class="cm-kicker">EXPOSURE RATE</span>
+        <div class="cm-donut-layout">
+          <svg class="cm-donut-svg" viewBox="0 0 152 152" role="img" aria-label="${pct}% of players faced at least one opponent later banned for fair play violations">
+            <circle cx="76" cy="76" r="${r}" fill="none" stroke="var(--bg-subtle)" stroke-width="11"/>
+            <circle id="cmDonutArc" class="cm-donut-arc" cx="76" cy="76" r="${r}" fill="none" stroke-width="11"
+              stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
+              data-circ="${circ.toFixed(1)}" data-target-offset="${offset.toFixed(1)}"
+              transform="rotate(-90 76 76)"/>
+            <text x="76" y="88" text-anchor="middle" fill="var(--text)" font-family="var(--font-display)" font-size="44" font-weight="800">${pct}%</text>
+          </svg>
+          <div class="cm-donut-copy">
+            <div class="cm-donut-title">of players faced at least one opponent later banned for fair play violations</div>
+            <div class="cm-footnote"><span>Measured across ${cb.players.toLocaleString("en-US")} checked player histories.</span></div>
+          </div>
+        </div>
+        <div class="cm-footnote">
+          <span>${cb.label}</span>
+          <span>Updated ${escapeHtml(cb.updated)}</span>
+        </div>
+      </article>
+
+      <article class="cm-companion-card">
+        <div class="cm-feature-top" style="margin-bottom:0;">
+          <span class="cm-kicker">NON-FAIR-PLAY CLOSURES</span>
+          <span class="badge badge-neutral">Other Reasons</span>
+        </div>
+        <div>
+          <div class="cm-ratio-sub"><span class="cm-one-white">1</span> IN ${denomOther}</div>
+          <p class="cm-feature-desc" style="margin-bottom:14px;font-size:0.96rem;">opponents had their account closed for another reason</p>
+          ${renderPawnGrid(denomOther, 17, "cm-pawn-white", "cols-13", `1 in ${denomOther} opponents closed for another reason`)}
+        </div>
+        <div class="cm-footnote">
+          <span>Based on ${cb.checks.toLocaleString("en-US")} checks &middot; ${escapeHtml(cb.gamesLabel)} games &middot; ${escapeHtml(cb.opponentsLabel)} opponents</span>
+        </div>
+      </article>
+    `;
+
+    // 3. Official Platform Evidence Band (3-column hairline-divided ledger)
+    const officialCells = [
       {
         label: "Chess.com Active Closure Rate",
         val: k.chesscom_active_closure_rate.value,
@@ -801,7 +901,7 @@
       {
         label: `Chess.com ${k.chesscom_latest_month.month} Closures`,
         val: k.chesscom_latest_month.closures.toLocaleString("en-US"),
-        cls: "danger",
+        cls: "signal",
         sub: `${k.chesscom_latest_month.titled} titled, ${k.chesscom_latest_month.automatedPct}% automated, ${k.chesscom_latest_month.ratingPointsRefunded.toLocaleString("en-US")} pts refunded.`,
         src: k.chesscom_latest_month.source
       },
@@ -811,30 +911,20 @@
         cls: "",
         sub: "Unsplit fair-play moderation actions (sandbagging, boosting, and other fair-play violations).",
         src: k.lichess_2025.source
-      },
-      {
-        label: "Community Benchmark",
-        val: `${k.community_benchmark.ratio} (${k.community_benchmark.avgPct}%)`,
-        cls: "warn",
-        sub: `${k.community_benchmark.playersFacedBannedPct}% faced at least one banned opponent. ${k.community_benchmark.label}.`,
-        src: k.community_benchmark.source
       }
     ];
 
-    el("cmKpiGrid").innerHTML = kpiCards.map((c) => {
-      const safeHref = escapeHtml(c.src.url);
-      return `
-        <div class="kpi-card">
-          <div class="kpi-label">${escapeHtml(c.label)}</div>
-          <div class="kpi-value ${c.cls}">${escapeHtml(c.val)}</div>
-          <div class="kpi-sub">${escapeHtml(c.sub)}</div>
-          <div class="cm-kpi-source">
-            <a href="${safeHref}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.src.label)}</a>
-            <span>${escapeHtml(c.src.date)}</span>
-          </div>
+    el("cmOfficialLedger").innerHTML = officialCells.map((c) => `
+      <div class="cm-ledger-cell">
+        <div class="kpi-label">${escapeHtml(c.label)}</div>
+        <div class="cm-ledger-val ${c.cls}">${escapeHtml(c.val)}</div>
+        <div class="kpi-sub">${escapeHtml(c.sub)}</div>
+        <div class="cm-kpi-source">
+          <a href="${escapeHtml(c.src.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.src.label)}</a>
+          <span>${escapeHtml(c.src.date)}</span>
         </div>
-      `;
-    }).join("");
+      </div>
+    `).join("");
 
     // Chart 1: Inline SVG Monthly Closures (Jan-Nov 2026)
     const monthly = fp.chesscomMonthly2026 || [];
@@ -861,9 +951,9 @@
       const x = padL + i * step + (step - barW) / 2;
       const y = padT + plotH - h;
       const isSpike = m.month === "Oct" || m.month === "Nov";
-      const fill = isSpike ? "var(--danger)" : "var(--accent)";
+      const fill = isSpike ? "var(--signal)" : "var(--accent)";
       const shortLbl = m.approx ? `~${Math.round(m.closures / 1000)}k` : `${Math.round(m.closures / 1000)}k`;
-      svgOut += `<rect class="cm-bar${isSpike ? " cm-bar-spike" : ""}" data-cm-idx="${i}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${fill}" tabindex="0" role="button" aria-label="${escapeHtml(m.month)} 2026: ${escapeHtml(m.label)} closures"/>`;
+      svgOut += `<rect class="cm-bar${isSpike ? " cm-bar-spike" : ""}" data-cm-idx="${i}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${fill}" tabindex="0" role="button" aria-label="${escapeHtml(m.month)} 2026: ${escapeHtml(m.label)} closures"/>`;
       svgOut += `<text x="${(x + barW / 2).toFixed(1)}" y="${(y - 6).toFixed(1)}" text-anchor="middle" fill="var(--text-secondary)" font-size="10" font-family="var(--font-mono)">${escapeHtml(shortLbl)}</text>`;
       svgOut += `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 14}" text-anchor="middle" fill="var(--text-muted)" font-size="11" font-family="var(--font-sans)">${escapeHtml(m.month)}</text>`;
     });
@@ -886,26 +976,26 @@
     el("cmTcSub").innerHTML = `Share of checked opponents later closed (updated ${escapeHtml(tc.updated)}). <a href="${escapeHtml(tc.source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(tc.source.label)}</a>`;
     const maxRate = Math.max(...tc.rates.map((r) => r.ratePct), 1);
     el("cmTcBars").innerHTML = tc.rates.map((r) => {
-      const pct = (r.ratePct / maxRate) * 100;
+      const pctBar = (r.ratePct / maxRate) * 100;
       return `
         <div class="cm-tc-row">
           <span class="cm-tc-label">${escapeHtml(r.speed)}</span>
           <div class="cm-tc-track" role="img" aria-label="${escapeHtml(r.speed)}: ${r.ratePct}% across ${r.players} players">
-            <div class="cm-tc-fill" style="width:${pct.toFixed(1)}%"></div>
+            <div class="cm-tc-fill" style="width:${pctBar.toFixed(1)}%"></div>
           </div>
           <span class="cm-tc-meta">${r.ratePct.toFixed(1)}% (${r.players.toLocaleString("en-US")})</span>
         </div>
       `;
     }).join("");
 
-    // Detection Speed Callout Strip
+    // Detection Speed Ledger
     const ds = fp.detectionSpeed;
     el("cmSpeedSub").innerHTML = `Source: <a href="${escapeHtml(ds.source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(ds.source.label)}</a> (${escapeHtml(ds.source.date)})`;
     el("cmSpeedStrip").innerHTML = `
-      <div class="cm-speed-item"><div class="cm-speed-val">30</div><span>${escapeHtml(ds.teamSize)}</span></div>
-      <div class="cm-speed-item"><div class="cm-speed-val">~40%</div><span>${escapeHtml(ds.newAccountShare)}</span></div>
-      <div class="cm-speed-item"><div class="cm-speed-val">${ds.medianGamesBeforeClosure} games</div><span>Median before closure (${escapeHtml(ds.medianGamesNote)})</span></div>
-      <div class="cm-speed-item"><div class="cm-speed-val">${ds.automatedPctJuly2025}% &rarr; 98%</div><span>Automated in Jul 2025 (${escapeHtml(ds.automatedPctNote)})</span></div>
+      <div class="cm-speed-row"><span>${escapeHtml(ds.teamSize)}</span><span class="cm-speed-num">30</span></div>
+      <div class="cm-speed-row"><span>${escapeHtml(ds.newAccountShare)}</span><span class="cm-speed-num">~40%</span></div>
+      <div class="cm-speed-row"><span>Median games before closure (${escapeHtml(ds.medianGamesNote)})</span><span class="cm-speed-num">${ds.medianGamesBeforeClosure}</span></div>
+      <div class="cm-speed-row"><span>Automated in Jul 2025 (${escapeHtml(ds.automatedPctNote)})</span><span class="cm-speed-num">${ds.automatedPctJuly2025}% &rarr; 98%</span></div>
     `;
 
     // Caveats Footer
@@ -946,10 +1036,12 @@
     let icons = "";
     for (let i = 1; i <= 5; i++) {
       const filled = !isNull && i <= val;
-      const stroke = isNull ? "var(--text-muted)" : (filled ? "var(--danger)" : "var(--border-strong)");
-      const fill = filled ? "var(--danger)" : "none";
-      const dash = isNull ? ' stroke-dasharray="2 2"' : "";
-      icons += `<svg width="14" height="16" viewBox="0 0 14 16" aria-hidden="true"><circle cx="7" cy="4" r="2.6" fill="${fill}" stroke="${stroke}" stroke-width="1.2"${dash}/><path d="M4.2 12.2c.4-2.5 1.3-4.2 2.8-4.2s2.4 1.7 2.8 4.2M3 14h8" fill="${fill}" stroke="${stroke}" stroke-width="1.2" stroke-linecap="round"${dash}/></svg>`;
+      if (isNull) {
+        icons += `<svg width="15" height="18" viewBox="0 0 24 30" fill="none" stroke="var(--text-muted)" stroke-width="1.6" stroke-dasharray="2.5 2.5" aria-hidden="true"><circle cx="12" cy="7.2" r="4.1"/><path d="M8.5 12.2h7c.6 0 1 .4 1 1s-.4 1-1 1h-.6c.7 3.8 2 6.8 3.6 9.1.4.6 0 1.4-.7 1.4H6.2c-.7 0-1.1-.8-.7-1.4 1.6-2.3 2.9-5.3 3.6-9.1h-.6c-.6 0-1-.4-1-1s.4-1 1-1Z"/><rect x="4.5" y="25.5" width="15" height="2.7" rx="1.2"/></svg>`;
+      } else {
+        const color = filled ? "var(--signal)" : "var(--pawn-muted)";
+        icons += `<span style="color:${color};display:inline-flex;">${pawnSilhouetteSvg("", 15, 18)}</span>`;
+      }
     }
     const label = isNull ? "Unsolved" : `Shame ${val}/5`;
     return `<div class="hos-pawn-meter" aria-label="${escapeHtml(label)}"><span class="hos-pawn-icons">${icons}</span><span class="mono">${escapeHtml(label)}</span></div>`;

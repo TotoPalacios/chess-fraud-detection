@@ -4,6 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FairPlay Studio | Chess Ban Audit &amp; Engine Match Timeline</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -343,20 +346,23 @@
 
     <!-- VIEW 3: CHEAT METER -->
     <section class="view-panel" id="view-cheatmeter" role="tabpanel" aria-labelledby="tab-cheatmeter">
-      <div class="page-header">
-        <div>
-          <h1>Cheat Meter</h1>
-          <p>Published platform fair-play closure rates, 2026 monthly moderation trends, and an independent community time-control benchmark.</p>
-        </div>
+      <div class="cm-hero-header">
+        <div class="cm-eyebrow mono">FORENSIC INTEGRITY MONITOR &middot; CHESS.COM &amp; LICHESS</div>
+        <h1 class="cm-display-title">HOW COMMON IS <span class="cm-hl">CHEATING</span><br>IN ONLINE CHESS?</h1>
+        <p class="cm-hero-intro">Official platform moderation disclosures side by side with an independent community check sample. Every metric links to its published source.</p>
       </div>
 
-      <div class="kpi-grid cm-kpi-grid" id="cmKpiGrid"></div>
+      <div id="cmCommunityFeature"></div>
+      <div class="cm-companion-grid" id="cmCompanionGrid"></div>
 
-      <div class="panel">
+      <div class="cm-section-kicker mono">OFFICIAL PLATFORM EVIDENCE</div>
+      <div class="cm-official-ledger" id="cmOfficialLedger"></div>
+
+      <div class="panel cm-chart-panel">
         <div class="panel-header">
           <div>
             <h2 class="panel-title">Chess.com 2026 Monthly Fair Play Closures</h2>
-            <p class="panel-sub">Published figures from Jan to Nov 2026. Oct and Nov spike highlighted. Hover or focus any bar for full breakdown.</p>
+            <p class="panel-sub">Published figures from Jan to Nov 2026. Oct and Nov surge highlighted in signal crimson. Hover or focus any bar for full breakdown.</p>
           </div>
           <span class="badge badge-neutral">Official Blog Reports</span>
         </div>
@@ -368,28 +374,30 @@
         </div>
       </div>
 
-      <div class="panel">
-        <div class="panel-header">
-          <div>
-            <h2 class="panel-title">Community Ban Rate by Time Control</h2>
-            <p class="panel-sub" id="cmTcSub">Share of checked opponents later closed, with player sample counts per speed pool.</p>
+      <div class="cm-split-band">
+        <div class="panel" style="margin-bottom:0;">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Community Ban Rate by Time Control</h2>
+              <p class="panel-sub" id="cmTcSub">Share of checked opponents later closed, with player sample counts per speed pool.</p>
+            </div>
+            <span class="badge badge-elevated" id="cmTcBadge">Independent, self-selected sample</span>
           </div>
-          <span class="badge badge-elevated" id="cmTcBadge">Independent, self-selected sample</span>
+          <div class="cm-tc-rows" id="cmTcBars"></div>
         </div>
-        <div class="cm-tc-rows" id="cmTcBars"></div>
+
+        <div class="panel" style="margin-bottom:0;">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Detection Speed &amp; Automation</h2>
+              <p class="panel-sub" id="cmSpeedSub">Chess.com Fair Play team operational benchmarks</p>
+            </div>
+          </div>
+          <div class="cm-speed-ledger" id="cmSpeedStrip"></div>
+        </div>
       </div>
 
-      <div class="panel">
-        <div class="panel-header">
-          <div>
-            <h2 class="panel-title">Detection Speed &amp; Automation</h2>
-            <p class="panel-sub" id="cmSpeedSub">Chess.com Fair Play team operational benchmarks</p>
-          </div>
-        </div>
-        <div class="cm-speed-grid" id="cmSpeedStrip"></div>
-      </div>
-
-      <div class="panel">
+      <div class="panel" style="margin-top:20px;">
         <div class="panel-header">
           <div>
             <h2 class="panel-title">Methodology Debrief</h2>
