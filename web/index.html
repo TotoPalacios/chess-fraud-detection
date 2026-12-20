@@ -23,6 +23,8 @@
       <nav class="nav-tabs" role="tablist" aria-label="Workspace views">
         <button type="button" class="nav-tab" role="tab" id="tab-audit" aria-selected="true" aria-controls="view-audit" data-view="audit">Opponent Audit</button>
         <button type="button" class="nav-tab" role="tab" id="tab-analyzer" aria-selected="false" aria-controls="view-analyzer" data-view="analyzer">Game Analyzer</button>
+        <button type="button" class="nav-tab" role="tab" id="tab-cheatmeter" aria-selected="false" aria-controls="view-cheatmeter" data-view="cheatmeter">Cheat Meter</button>
+        <button type="button" class="nav-tab" role="tab" id="tab-hallofshame" aria-selected="false" aria-controls="view-hallofshame" data-view="hallofshame">Hall of Shame</button>
         <button type="button" class="nav-tab" role="tab" id="tab-showcase" aria-selected="false" aria-controls="view-showcase" data-view="showcase">Showcase</button>
       </nav>
 
@@ -61,6 +63,16 @@
               <button type="button" class="seg-btn" data-platform="lichess" aria-pressed="false">Lichess</button>
             </div>
             <input type="text" id="auditUsername" class="input audit-username" placeholder="Enter Chess.com or Lichess username" aria-label="Player username" required>
+            <div class="audit-period-field">
+              <span class="field-label audit-period-label">Period</span>
+              <div class="segmented audit-period-group" role="group" aria-label="Scan period" id="periodGroup">
+                <button type="button" class="seg-btn" data-period="6m" aria-pressed="false">6m</button>
+                <button type="button" class="seg-btn" data-period="12m" aria-pressed="true">12m</button>
+                <button type="button" class="seg-btn" data-period="3y" aria-pressed="false">3y</button>
+                <button type="button" class="seg-btn" data-period="all" aria-pressed="false">All</button>
+              </div>
+              <span class="field-helper">Shorter is faster.</span>
+            </div>
             <button type="submit" class="btn btn-primary" id="startScanBtn">Scan Games</button>
           </div>
 
@@ -69,16 +81,6 @@
           </button>
 
           <div class="advanced-drawer" id="advancedDrawer">
-            <div>
-              <span class="field-label">Period</span>
-              <div class="pill-group" role="group" aria-label="Scan period" id="periodGroup">
-                <button type="button" class="filter-pill" data-period="6m" aria-pressed="false">6 months</button>
-                <button type="button" class="filter-pill" data-period="12m" aria-pressed="true">12 months</button>
-                <button type="button" class="filter-pill" data-period="3y" aria-pressed="false">3 years</button>
-                <button type="button" class="filter-pill" data-period="all" aria-pressed="false">All time</button>
-              </div>
-            </div>
-
             <div>
               <span class="field-label">Time Controls</span>
               <div class="pill-group" role="group" aria-label="Time controls" id="tcGroup">
@@ -118,7 +120,31 @@
         <div class="status-msg" id="auditStatus" aria-live="polite"></div>
       </div>
 
+      <div id="sampleUnavailablePanel" class="panel empty-state" style="display:none;">
+        <span class="badge badge-abuse" style="margin-bottom:10px;">SAMPLE UNAVAILABLE</span>
+        <h3 id="sampleUnavailableTitle">Sample snapshot could not be loaded</h3>
+        <p id="sampleUnavailableWarning">No stats were fabricated for this account.</p>
+        <button type="button" class="btn btn-primary" id="tryFallbackSampleBtn">Try sample scan</button>
+      </div>
+
       <div id="auditResultsWrap" style="display:none;">
+        <div class="sample-banner" id="sampleReportBanner" style="display:none;" role="region" aria-label="Sample report controls">
+          <div class="sample-banner-top">
+            <div class="sample-banner-info">
+              <span class="badge badge-elevated">SAMPLE REPORT</span>
+              <span id="sampleReportMeta">Snapshot data</span>
+            </div>
+            <span class="sample-hint">Scan your own account above</span>
+          </div>
+          <div class="sample-banner-actions">
+            <div class="pill-group" role="group" aria-label="Sample account switcher" id="sampleAccountSwitcher">
+              <button type="button" class="filter-pill" data-sample-platform="chesscom" aria-pressed="true">FaustinoOro - Chess.com</button>
+              <button type="button" class="filter-pill" data-sample-platform="lichess" aria-pressed="false">SindarovGM - Lichess</button>
+            </div>
+            <button type="button" class="btn btn-sm" id="refreshLiveScanBtn">Refresh live scan</button>
+          </div>
+        </div>
+
         <div class="kpi-grid">
           <div class="kpi-card">
             <div class="kpi-label">Games vs. Closed</div>
@@ -315,7 +341,152 @@
       </div>
     </section>
 
-    <!-- VIEW 3: FORENSIC SHOWCASE GALLERY -->
+    <!-- VIEW 3: CHEAT METER -->
+    <section class="view-panel" id="view-cheatmeter" role="tabpanel" aria-labelledby="tab-cheatmeter">
+      <div class="page-header">
+        <div>
+          <h1>Cheat Meter</h1>
+          <p>Published platform fair-play closure rates, 2026 monthly moderation trends, and an independent community time-control benchmark.</p>
+        </div>
+      </div>
+
+      <div class="kpi-grid cm-kpi-grid" id="cmKpiGrid"></div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Chess.com 2026 Monthly Fair Play Closures</h2>
+            <p class="panel-sub">Published figures from Jan to Nov 2026. Oct and Nov spike highlighted. Hover or focus any bar for full breakdown.</p>
+          </div>
+          <span class="badge badge-neutral">Official Blog Reports</span>
+        </div>
+        <div class="cm-chart-wrap">
+          <svg class="cm-chart-svg" id="cmMonthlyChartSvg" viewBox="0 0 860 280" role="img" aria-label="Chess.com 2026 monthly fair play closures bar chart"></svg>
+          <div class="cm-tooltip" id="cmMonthlyTooltip" aria-live="polite">
+            <span class="cm-tooltip-hint">Hover or focus a month bar to inspect closures, titled bans, reports, automation %, and refunded rating points.</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Community Ban Rate by Time Control</h2>
+            <p class="panel-sub" id="cmTcSub">Share of checked opponents later closed, with player sample counts per speed pool.</p>
+          </div>
+          <span class="badge badge-elevated" id="cmTcBadge">Independent, self-selected sample</span>
+        </div>
+        <div class="cm-tc-rows" id="cmTcBars"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Detection Speed &amp; Automation</h2>
+            <p class="panel-sub" id="cmSpeedSub">Chess.com Fair Play team operational benchmarks</p>
+          </div>
+        </div>
+        <div class="cm-speed-grid" id="cmSpeedStrip"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Methodology Debrief</h2>
+            <p class="panel-sub">How this repository turns raw PGNs and clock data into calibrated risk signals</p>
+          </div>
+          <a class="btn btn-sm btn-ghost" href="../METHODOLOGY.md" target="_blank" rel="noopener noreferrer">Open METHODOLOGY.md</a>
+        </div>
+        <div class="cm-method-steps">
+          <div class="cm-method-step">
+            <span class="cm-step-num mono">01</span>
+            <strong>Baseline Calibration</strong>
+            <span><code class="mono">00_build_baseline.py</code>: 3,460 games across 6 Elo brackets (<code class="mono">under_1200</code> to <code class="mono">2400_plus</code>), <code class="mono">MultiPV=2</code>, 40,000 nodes.</span>
+          </div>
+          <div class="cm-method-step">
+            <span class="cm-step-num mono">02</span>
+            <strong>Move Filtering</strong>
+            <span><code class="mono">02_extract_features.py</code>: skips <code class="mono">ply &lt;= 16</code>, decided (<code class="mono">|best_cp| &gt; 350</code>), and forced (<code class="mono">multipv_gap_cp &gt; 200</code>) moves; computes <code class="mono">WP_loss</code>.</span>
+          </div>
+          <div class="cm-method-step">
+            <span class="cm-step-num mono">03</span>
+            <strong>Normalized Features</strong>
+            <span><code class="mono">03_risk_scoring.py</code>: <code class="mono">z_accuracy_wp</code>, <code class="mono">z_peak_wp</code>, <code class="mono">critical_top1_delta</code>, <code class="mono">z_time_cv</code>, <code class="mono">z_fast_recapture</code>, <code class="mono">z_complexity_corr</code>, <code class="mono">blunder_avoidance_z</code>.</span>
+          </div>
+          <div class="cm-method-step">
+            <span class="cm-step-num mono">04</span>
+            <strong>Grouped CV Classifier</strong>
+            <span><code class="mono">StratifiedGroupKFold(n_splits=5)</code> + <code class="mono">CalibratedClassifierCV(method="sigmoid")</code> exported to <code class="mono">classifier.joblib</code> and <code class="mono">classifier_eval.json</code>.</span>
+          </div>
+          <div class="cm-method-step">
+            <span class="cm-step-num mono">05</span>
+            <strong>Self-Baseline Shift</strong>
+            <span><code class="mono">check_player.py</code>: <code class="mono">MIN_HISTORY_GAMES = 12</code>, <code class="mono">MIN_RECENT_GAMES = 6</code>, Median/MAD scaling (<code class="mono">1.4826</code>), <code class="mono">temporal_status</code>.</span>
+          </div>
+        </div>
+        <div class="cm-mode-compare">
+          <div class="cm-mode-card">
+            <div class="field-label">Browser Zero-Stockfish Mode</div>
+            <p>Runs static API ban audits, PGN parsing, and clock stats directly in the browser with no Stockfish binary or Python server required.</p>
+          </div>
+          <div class="cm-mode-card">
+            <div class="field-label">Desktop ML Pipeline</div>
+            <p>Runs parallel <code class="mono">MultiPV=2</code> Stockfish at 40,000 nodes, joins 6 Elo brackets in DuckDB, and outputs calibrated probabilities from <code class="mono">classifier.joblib</code>.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel cm-caveats-panel">
+        <div class="field-label">Caveats &amp; Interpretation Limits</div>
+        <ul class="cm-caveats" id="cmCaveats"></ul>
+      </div>
+    </section>
+
+    <!-- VIEW 4: HALL OF SHAME -->
+    <section class="view-panel" id="view-hallofshame" role="tabpanel" aria-labelledby="tab-hallofshame">
+      <div class="page-header">
+        <div>
+          <h1>Hall of Shame</h1>
+          <p>Documented historical and modern chess cheating cases backed by official rulings, platform bans, or confessions.</p>
+        </div>
+        <span class="badge badge-neutral" id="hosMatchCount">10 cases</span>
+      </div>
+
+      <div class="caveat-strip hos-rules-banner" role="note">
+        <span><strong>House Rules:</strong> <span id="hosHouseRules"></span></span>
+      </div>
+
+      <div class="panel hos-controls">
+        <div class="pill-group" role="group" aria-label="Hall of Shame category filter" id="hosFilterGroup">
+          <button type="button" class="filter-pill" data-hos-cat="All" aria-pressed="true">All</button>
+          <button type="button" class="filter-pill" data-hos-cat="Bathroom Phone" aria-pressed="false">Bathroom Phone</button>
+          <button type="button" class="filter-pill" data-hos-cat="Hidden Device" aria-pressed="false">Hidden Device</button>
+          <button type="button" class="filter-pill" data-hos-cat="Remote / Coded" aria-pressed="false">Remote / Coded</button>
+          <button type="button" class="filter-pill" data-hos-cat="Paperwork" aria-pressed="false">Paperwork</button>
+          <button type="button" class="filter-pill" data-hos-cat="Online" aria-pressed="false">Online</button>
+          <button type="button" class="filter-pill" data-hos-cat="Unsolved" aria-pressed="false">Unsolved</button>
+        </div>
+        <div class="hos-controls-row">
+          <input type="search" id="hosSearch" class="input hos-search" placeholder="Search name, event, method, or verdict..." aria-label="Search Hall of Shame cases">
+          <select id="hosSort" class="select hos-sort" aria-label="Sort Hall of Shame cases">
+            <option value="oldest">Chronological (oldest)</option>
+            <option value="newest">Chronological (newest)</option>
+            <option value="score">Shame Score (high to low)</option>
+            <option value="name">Name (A-Z)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="hos-grid" id="hosGrid"></div>
+
+      <div id="hosEmpty" class="panel empty-state" style="display:none;">
+        <h3>No matching cases</h3>
+        <p>No Hall of Shame entries match the active category filter and search query.</p>
+        <button type="button" class="btn btn-primary" id="hosResetBtn">Reset filters</button>
+      </div>
+    </section>
+
+    <!-- VIEW 5: FORENSIC SHOWCASE GALLERY -->
     <section class="view-panel" id="view-showcase" role="tabpanel" aria-labelledby="tab-showcase">
       <div class="page-header">
         <div>
@@ -371,6 +542,8 @@
   </footer>
 
   <script src="showcase_data.js"></script>
+  <script src="sample_audit_data.js"></script>
+  <script src="fairplay_data.js"></script>
   <script src="chess_audit.js"></script>
   <script src="app.js"></script>
 </body>

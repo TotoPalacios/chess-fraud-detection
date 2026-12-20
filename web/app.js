@@ -16,11 +16,15 @@
     lossesOnly: false,
     auditSearch: "",
     auditResult: null,
+    samplePlatform: "chesscom",
     scanController: null,
     inputTab: "paste",
     perspective: "white",
     currentGame: null,
     selectedMoveIdx: 0,
+    hosCategory: "All",
+    hosSearch: "",
+    hosSort: "oldest",
     capabilities: { stockfish_available: false, mode: "zero_stockfish" }
   };
 
@@ -42,6 +46,11 @@
     return SAFE_URL_RE.test(s) ? s : "";
   }
 
+  function safeHttpsUrl(url) {
+    const s = String(url || "").trim();
+    return /^https:\/\//i.test(s) ? s : "";
+  }
+
   function applyTheme(theme) {
     const t = theme === "light" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", t);
@@ -54,14 +63,19 @@
     }
   }
 
-  function switchView(view) {
-    state.view = view;
+  function switchView(view, updateHash = true) {
+    const allowed = new Set(["audit", "analyzer", "cheatmeter", "hallofshame", "showcase"]);
+    const target = allowed.has(view) ? view : "audit";
+    state.view = target;
     document.querySelectorAll(".nav-tab").forEach((btn) => {
-      btn.setAttribute("aria-selected", btn.dataset.view === view ? "true" : "false");
+      btn.setAttribute("aria-selected", btn.dataset.view === target ? "true" : "false");
     });
     document.querySelectorAll(".view-panel").forEach((panel) => {
-      panel.classList.toggle("active", panel.id === `view-${view}`);
+      panel.classList.toggle("active", panel.id === `view-${target}`);
     });
+    if (updateHash && history && history.replaceState) {
+      history.replaceState(null, "", `#${target}`);
+    }
     window.scrollTo({ top: 0, behavior: "instant" });
   }
 
@@ -116,7 +130,18 @@
     if (!res) return;
 
     el("auditInitialEmpty").style.display = "none";
+    el("sampleUnavailablePanel").style.display = "none";
     el("auditResultsWrap").style.display = "block";
+    const banner = el("sampleReportBanner");
+    if (banner) {
+      banner.style.display = res.isSample && res.sampleMeta ? "flex" : "none";
+      if (res.isSample && res.sampleMeta) {
+        el("sampleReportMeta").textContent = `${res.username} (${res.platform === "chesscom" ? "Chess.com" : "Lichess"}) | As of ${res.sampleMeta.asOfDate} | ${res.sampleMeta.windowLabel}`;
+        document.querySelectorAll("[data-sample-platform]").forEach((btn) => {
+          btn.setAttribute("aria-pressed", btn.dataset.samplePlatform === res.platform ? "true" : "false");
+        });
+      }
+    }
 
     const sum = res.summary;
     el("kpiBannedGames").textContent = String(sum.gamesVsBanned);
@@ -249,6 +274,47 @@
       }
     };
     el("auditStatus").textContent = "Loaded sample audit with 7 closed opponents across 280 games.";
+    el("auditStatus").className = "status-msg";
+    renderAuditResults();
+  }
+
+  function loadRealSampleAudit(platform) {
+    const snap = window.SAMPLE_AUDIT_DATA;
+    if (!snap || !snap.accounts) {
+      loadSampleAudit();
+      return;
+    }
+    const key = platform === "lichess" ? "lichess" : "chesscom";
+    state.samplePlatform = key;
+    const acct = snap.accounts[key];
+    if (!acct || acct.available === false) {
+      el("auditInitialEmpty").style.display = "none";
+      el("auditResultsWrap").style.display = "none";
+      el("sampleUnavailablePanel").style.display = "block";
+      el("sampleUnavailableTitle").textContent = `${acct ? acct.username : key} snapshot unavailable`;
+      const warn = acct && Array.isArray(acct.warnings) && acct.warnings.length
+        ? acct.warnings.join(" ")
+        : "API snapshot unavailable. No stats were fabricated.";
+      el("sampleUnavailableWarning").textContent = warn;
+      el("auditStatus").textContent = warn;
+      el("auditStatus").className = "status-msg error";
+      return;
+    }
+
+    state.auditResult = {
+      platform: acct.platform,
+      username: acct.username,
+      cacheHits: acct.cacheHits || 0,
+      isSample: true,
+      sampleMeta: {
+        asOfDate: snap.asOfDate,
+        windowLabel: snap.windowLabel || "last 3 months"
+      },
+      behavioralSignals: acct.behavioralSignals,
+      summary: acct.summary
+    };
+    const warnSuffix = Array.isArray(acct.warnings) && acct.warnings.length ? ` Note: ${acct.warnings[0]}` : "";
+    el("auditStatus").textContent = `Loaded ${acct.username} (${snap.windowLabel}, as of ${snap.asOfDate}).${warnSuffix}`;
     el("auditStatus").className = "status-msg";
     renderAuditResults();
   }
@@ -699,7 +765,248 @@
     renderEvalSplits(game.eval_state_splits);
   }
 
-  /* ================= VIEW 3: SHOWCASE GALLERY ================= */
+  /* ================= VIEW 3: CHEAT METER ================= */
+
+  function formatMonthlyTooltip(m) {
+    const val = (v) => (v === null || v === undefined ? "Not published" : String(v));
+    const titledTxt = m.titled === null || m.titled === undefined
+      ? "Not published"
+      : (m.titledDetail ? `${m.titled} (${m.titledDetail})` : String(m.titled));
+    const autoTxt = m.automatedPct === null || m.automatedPct === undefined ? "Not published" : `${m.automatedPct}%`;
+    const refTxt = m.refundedPts === null || m.refundedPts === undefined ? "Not published" : Number(m.refundedPts).toLocaleString("en-US");
+    return `
+      <div class="cm-tooltip-grid">
+        <div><div class="cm-tooltip-label">${escapeHtml(m.month)} 2026 Closures</div><div class="cm-tooltip-val">${escapeHtml(m.label)}${m.approx ? " (approx)" : ""}</div></div>
+        <div><div class="cm-tooltip-label">Titled Closed</div><div class="cm-tooltip-val">${escapeHtml(titledTxt)}</div></div>
+        <div><div class="cm-tooltip-label">Reports Created</div><div class="cm-tooltip-val">${escapeHtml(val(m.reports))}</div></div>
+        <div><div class="cm-tooltip-label">Automated %</div><div class="cm-tooltip-val">${escapeHtml(autoTxt)}</div></div>
+        <div><div class="cm-tooltip-label">Rating Points Refunded</div><div class="cm-tooltip-val">${escapeHtml(refTxt)}</div></div>
+      </div>
+    `;
+  }
+
+  function renderCheatMeter() {
+    const fp = window.FAIRPLAY_DATA;
+    if (!fp) return;
+
+    const k = fp.kpis;
+    const kpiCards = [
+      {
+        label: "Chess.com Active Closure Rate",
+        val: k.chesscom_active_closure_rate.value,
+        cls: "accent",
+        sub: `${k.chesscom_active_closure_rate.period} vs ${k.chesscom_active_closure_rate.previousValue} (${k.chesscom_active_closure_rate.previousPeriod}). ${k.chesscom_active_closure_rate.note}.`,
+        src: k.chesscom_active_closure_rate.source
+      },
+      {
+        label: `Chess.com ${k.chesscom_latest_month.month} Closures`,
+        val: k.chesscom_latest_month.closures.toLocaleString("en-US"),
+        cls: "danger",
+        sub: `${k.chesscom_latest_month.titled} titled, ${k.chesscom_latest_month.automatedPct}% automated, ${k.chesscom_latest_month.ratingPointsRefunded.toLocaleString("en-US")} pts refunded.`,
+        src: k.chesscom_latest_month.source
+      },
+      {
+        label: "Lichess 2025 Fair-Play Actions",
+        val: k.lichess_2025.moderationActions.toLocaleString("en-US"),
+        cls: "",
+        sub: "Unsplit fair-play moderation actions (sandbagging, boosting, and other fair-play violations).",
+        src: k.lichess_2025.source
+      },
+      {
+        label: "Community Benchmark",
+        val: `${k.community_benchmark.ratio} (${k.community_benchmark.avgPct}%)`,
+        cls: "warn",
+        sub: `${k.community_benchmark.playersFacedBannedPct}% faced at least one banned opponent. ${k.community_benchmark.label}.`,
+        src: k.community_benchmark.source
+      }
+    ];
+
+    el("cmKpiGrid").innerHTML = kpiCards.map((c) => {
+      const safeHref = escapeHtml(c.src.url);
+      return `
+        <div class="kpi-card">
+          <div class="kpi-label">${escapeHtml(c.label)}</div>
+          <div class="kpi-value ${c.cls}">${escapeHtml(c.val)}</div>
+          <div class="kpi-sub">${escapeHtml(c.sub)}</div>
+          <div class="cm-kpi-source">
+            <a href="${safeHref}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.src.label)}</a>
+            <span>${escapeHtml(c.src.date)}</span>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    // Chart 1: Inline SVG Monthly Closures (Jan-Nov 2026)
+    const monthly = fp.chesscomMonthly2026 || [];
+    const maxVal = Math.max(...monthly.map((m) => m.closures), 1);
+    const niceMax = Math.ceil(maxVal / 100000) * 100000;
+    const W = 860, H = 280, padL = 56, padR = 18, padT = 26, padB = 38;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const step = plotW / Math.max(1, monthly.length);
+    const barW = Math.min(48, step * 0.64);
+    const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => Math.round(niceMax * f));
+
+    let svgOut = "";
+    ticks.forEach((t) => {
+      const y = padT + plotH - (t / niceMax) * plotH;
+      const lbl = t === 0 ? "0" : `${Math.round(t / 1000)}k`;
+      svgOut += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="${t === 0 ? "none" : "3 3"}"/>`;
+      svgOut += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--text-muted)" font-size="11" font-family="var(--font-mono)">${lbl}</text>`;
+    });
+
+    monthly.forEach((m, i) => {
+      const ratio = m.closures / niceMax;
+      const h = Math.max(2, ratio * plotH);
+      const x = padL + i * step + (step - barW) / 2;
+      const y = padT + plotH - h;
+      const isSpike = m.month === "Oct" || m.month === "Nov";
+      const fill = isSpike ? "var(--danger)" : "var(--accent)";
+      const shortLbl = m.approx ? `~${Math.round(m.closures / 1000)}k` : `${Math.round(m.closures / 1000)}k`;
+      svgOut += `<rect class="cm-bar${isSpike ? " cm-bar-spike" : ""}" data-cm-idx="${i}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${fill}" tabindex="0" role="button" aria-label="${escapeHtml(m.month)} 2026: ${escapeHtml(m.label)} closures"/>`;
+      svgOut += `<text x="${(x + barW / 2).toFixed(1)}" y="${(y - 6).toFixed(1)}" text-anchor="middle" fill="var(--text-secondary)" font-size="10" font-family="var(--font-mono)">${escapeHtml(shortLbl)}</text>`;
+      svgOut += `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 14}" text-anchor="middle" fill="var(--text-muted)" font-size="11" font-family="var(--font-sans)">${escapeHtml(m.month)}</text>`;
+    });
+
+    const chartSvg = el("cmMonthlyChartSvg");
+    chartSvg.innerHTML = svgOut;
+    const tooltip = el("cmMonthlyTooltip");
+    chartSvg.querySelectorAll("[data-cm-idx]").forEach((bar) => {
+      const show = () => {
+        const m = monthly[Number(bar.dataset.cmIdx)];
+        if (m) tooltip.innerHTML = formatMonthlyTooltip(m);
+      };
+      bar.addEventListener("mouseenter", show);
+      bar.addEventListener("focus", show);
+    });
+
+    // Chart 2: Horizontal HTML/CSS Time-Control Bars
+    const tc = fp.timeControlRates;
+    el("cmTcBadge").textContent = tc.label;
+    el("cmTcSub").innerHTML = `Share of checked opponents later closed (updated ${escapeHtml(tc.updated)}). <a href="${escapeHtml(tc.source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(tc.source.label)}</a>`;
+    const maxRate = Math.max(...tc.rates.map((r) => r.ratePct), 1);
+    el("cmTcBars").innerHTML = tc.rates.map((r) => {
+      const pct = (r.ratePct / maxRate) * 100;
+      return `
+        <div class="cm-tc-row">
+          <span class="cm-tc-label">${escapeHtml(r.speed)}</span>
+          <div class="cm-tc-track" role="img" aria-label="${escapeHtml(r.speed)}: ${r.ratePct}% across ${r.players} players">
+            <div class="cm-tc-fill" style="width:${pct.toFixed(1)}%"></div>
+          </div>
+          <span class="cm-tc-meta">${r.ratePct.toFixed(1)}% (${r.players.toLocaleString("en-US")})</span>
+        </div>
+      `;
+    }).join("");
+
+    // Detection Speed Callout Strip
+    const ds = fp.detectionSpeed;
+    el("cmSpeedSub").innerHTML = `Source: <a href="${escapeHtml(ds.source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(ds.source.label)}</a> (${escapeHtml(ds.source.date)})`;
+    el("cmSpeedStrip").innerHTML = `
+      <div class="cm-speed-item"><div class="cm-speed-val">30</div><span>${escapeHtml(ds.teamSize)}</span></div>
+      <div class="cm-speed-item"><div class="cm-speed-val">~40%</div><span>${escapeHtml(ds.newAccountShare)}</span></div>
+      <div class="cm-speed-item"><div class="cm-speed-val">${ds.medianGamesBeforeClosure} games</div><span>Median before closure (${escapeHtml(ds.medianGamesNote)})</span></div>
+      <div class="cm-speed-item"><div class="cm-speed-val">${ds.automatedPctJuly2025}% &rarr; 98%</div><span>Automated in Jul 2025 (${escapeHtml(ds.automatedPctNote)})</span></div>
+    `;
+
+    // Caveats Footer
+    el("cmCaveats").innerHTML = (fp.caveats || []).map((c) => `<li>${escapeHtml(c)}</li>`).join("");
+  }
+
+  /* ================= VIEW 4: HALL OF SHAME ================= */
+
+  function filterAndSortHallOfShame(entries, category, query, sortMode) {
+    const q = String(query || "").trim().toLowerCase();
+    const filtered = (entries || []).filter((e) => {
+      if (category && category !== "All" && e.category !== category) return false;
+      if (q) {
+        const hay = `${e.name || ""} ${e.countryOrEvent || ""} ${e.story || ""} ${e.howTheyCheated || ""} ${e.verdict || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const out = filtered.slice();
+    out.sort((a, b) => {
+      if (sortMode === "newest") return (b.sortYear || 0) - (a.sortYear || 0);
+      if (sortMode === "name") return String(a.name || "").localeCompare(String(b.name || ""));
+      if (sortMode === "score") {
+        const sa = a.shameScore === null || a.shameScore === undefined ? -1 : Number(a.shameScore);
+        const sb = b.shameScore === null || b.shameScore === undefined ? -1 : Number(b.shameScore);
+        if (sa !== sb) return sb - sa;
+        return (b.sortYear || 0) - (a.sortYear || 0);
+      }
+      return (a.sortYear || 0) - (b.sortYear || 0);
+    });
+    return out;
+  }
+
+  function renderPawnMeter(score) {
+    const isNull = score === null || score === undefined;
+    const val = isNull ? 0 : Math.max(0, Math.min(5, Number(score)));
+    let icons = "";
+    for (let i = 1; i <= 5; i++) {
+      const filled = !isNull && i <= val;
+      const stroke = isNull ? "var(--text-muted)" : (filled ? "var(--danger)" : "var(--border-strong)");
+      const fill = filled ? "var(--danger)" : "none";
+      const dash = isNull ? ' stroke-dasharray="2 2"' : "";
+      icons += `<svg width="14" height="16" viewBox="0 0 14 16" aria-hidden="true"><circle cx="7" cy="4" r="2.6" fill="${fill}" stroke="${stroke}" stroke-width="1.2"${dash}/><path d="M4.2 12.2c.4-2.5 1.3-4.2 2.8-4.2s2.4 1.7 2.8 4.2M3 14h8" fill="${fill}" stroke="${stroke}" stroke-width="1.2" stroke-linecap="round"${dash}/></svg>`;
+    }
+    const label = isNull ? "Unsolved" : `Shame ${val}/5`;
+    return `<div class="hos-pawn-meter" aria-label="${escapeHtml(label)}"><span class="hos-pawn-icons">${icons}</span><span class="mono">${escapeHtml(label)}</span></div>`;
+  }
+
+  function renderHallOfShame() {
+    const fp = window.FAIRPLAY_DATA;
+    if (!fp || !fp.hallOfShame) return;
+    const hos = fp.hallOfShame;
+    el("hosHouseRules").textContent = hos.houseRules || "";
+
+    const items = filterAndSortHallOfShame(hos.entries, state.hosCategory, state.hosSearch, state.hosSort);
+    el("hosMatchCount").textContent = `${items.length} case${items.length === 1 ? "" : "s"}`;
+
+    const grid = el("hosGrid");
+    const emptyEl = el("hosEmpty");
+    if (!items.length) {
+      grid.innerHTML = "";
+      emptyEl.style.display = "block";
+      return;
+    }
+    emptyEl.style.display = "none";
+
+    grid.innerHTML = items.map((e) => {
+      const unsolved = e.status === "Unsolved" || e.shameScore === null;
+      const verdictCls = unsolved ? "badge-unsolved" : "badge-high";
+      const sourcesHtml = (e.sources || []).map((s) => {
+        const href = safeHttpsUrl(s.url);
+        return href ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(s.label)}</a>` : "";
+      }).filter(Boolean).join("");
+
+      return `
+        <article class="hos-card${unsolved ? " is-unsolved" : ""}">
+          <div class="hos-card-head">
+            <div class="hos-card-badges">
+              <span class="badge badge-neutral mono">${escapeHtml(e.era)}</span>
+              <span class="badge badge-elevated">${escapeHtml(e.category)}</span>
+            </div>
+            <span class="badge ${verdictCls}">${escapeHtml(e.verdictBadge)}</span>
+          </div>
+          <div>
+            <h3>${escapeHtml(e.name)}</h3>
+            <div class="hos-card-event">${escapeHtml(e.countryOrEvent)}</div>
+          </div>
+          <p class="hos-card-story">${escapeHtml(e.story)}</p>
+          <div class="hos-meta-block"><strong>How they cheated</strong>${escapeHtml(e.howTheyCheated)}</div>
+          <div class="hos-meta-block"><strong>The verdict</strong>${escapeHtml(e.verdict)}</div>
+          <div class="hos-card-footer">
+            ${renderPawnMeter(e.shameScore)}
+            <div class="hos-sources">${sourcesHtml}</div>
+          </div>
+        </article>
+      `;
+    }).join("");
+  }
+
+  /* ================= VIEW 5: SHOWCASE GALLERY ================= */
 
   function renderShowcase() {
     const data = window.SHOWCASE_DATA;
@@ -844,8 +1151,24 @@
     });
 
     el("auditForm").addEventListener("submit", startLiveScan);
-    el("loadSampleAuditBtn").addEventListener("click", loadSampleAudit);
-    el("emptySampleBtn").addEventListener("click", loadSampleAudit);
+    el("loadSampleAuditBtn").addEventListener("click", () => loadRealSampleAudit(state.samplePlatform));
+    el("emptySampleBtn").addEventListener("click", () => loadRealSampleAudit(state.samplePlatform));
+    el("tryFallbackSampleBtn").addEventListener("click", loadSampleAudit);
+
+    document.querySelectorAll("[data-sample-platform]").forEach((btn) => {
+      btn.addEventListener("click", () => loadRealSampleAudit(btn.dataset.samplePlatform));
+    });
+
+    el("refreshLiveScanBtn").addEventListener("click", () => {
+      const res = state.auditResult;
+      if (!res) return;
+      state.platform = res.platform;
+      document.querySelectorAll("[data-platform]").forEach((b) => {
+        b.setAttribute("aria-pressed", b.dataset.platform === res.platform ? "true" : "false");
+      });
+      el("auditUsername").value = res.username;
+      startLiveScan({ preventDefault() {} });
+    });
 
     el("pauseScanBtn").addEventListener("click", () => {
       if (!state.scanController) return;
@@ -954,9 +1277,50 @@
       await analyzePgnInput(pgnText);
     });
 
+    document.querySelectorAll("[data-hos-cat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.hosCategory = btn.dataset.hosCat;
+        document.querySelectorAll("[data-hos-cat]").forEach((b) => {
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+        });
+        renderHallOfShame();
+      });
+    });
+
+    el("hosSearch").addEventListener("input", (e) => {
+      state.hosSearch = e.target.value;
+      renderHallOfShame();
+    });
+
+    el("hosSort").addEventListener("change", (e) => {
+      state.hosSort = e.target.value;
+      renderHallOfShame();
+    });
+
+    el("hosResetBtn").addEventListener("click", () => {
+      state.hosCategory = "All";
+      state.hosSearch = "";
+      state.hosSort = "oldest";
+      el("hosSearch").value = "";
+      el("hosSort").value = "oldest";
+      document.querySelectorAll("[data-hos-cat]").forEach((b) => {
+        b.setAttribute("aria-pressed", b.dataset.hosCat === "All" ? "true" : "false");
+      });
+      renderHallOfShame();
+    });
+
     refreshCacheStats();
+    renderCheatMeter();
+    renderHallOfShame();
     renderShowcase();
     renderAnalyzedGame(window.SHOWCASE_DATA.games[0]);
+    if (window.SAMPLE_AUDIT_DATA) {
+      loadRealSampleAudit("chesscom");
+    }
+    const initHash = String(location.hash || "").replace(/^#/, "").toLowerCase();
+    if (initHash && ["audit", "analyzer", "cheatmeter", "hallofshame", "showcase"].includes(initHash)) {
+      switchView(initHash, false);
+    }
     detectCapabilities();
   }
 
