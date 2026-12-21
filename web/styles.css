@@ -2124,6 +2124,7 @@ tbody tr:hover {
   align-items: start;
   padding: 28px 14px 156px 0;
   opacity: 0.56;
+  cursor: pointer;
   transition: opacity 180ms ease;
 }
 

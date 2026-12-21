@@ -136,10 +136,13 @@
     let height = 680;
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
 
+    // Neutral landing camera centered on Argentina before first scroll
+    const NEUTRAL_CAMERA = { lon: -63.6167, lat: -38.4161, zoom: 1.48 };
+
     // Live camera state (updated on every rAF tick so interruptions launch from here)
-    let camLon = 22;
-    let camLat = 36;
-    let camZoom = 1.45;
+    let camLon = NEUTRAL_CAMERA.lon;
+    let camLat = NEUTRAL_CAMERA.lat;
+    let camZoom = NEUTRAL_CAMERA.zoom;
 
     let startVec = lonLatToVec(camLon, camLat);
     let targetVec = lonLatToVec(camLon, camLat);
@@ -569,17 +572,26 @@
       travelArcAlpha = t < 0.72 ? clamp01(t / 0.14) : 1 - clamp01((t - 0.72) / 0.28);
 
       // Phase 3 (52% -> 88%): arrival country fade + pin drop + secondary arc
-      nextAlpha = easeOutCubic(clamp01((t - 0.50) / 0.34));
-      secondaryArcProgress = easeOutCubic(clamp01((t - 0.58) / 0.32));
-      pinDropProgress = clamp01((t - 0.66) / 0.24);
+      if (activeEntry) {
+        nextAlpha = easeOutCubic(clamp01((t - 0.50) / 0.34));
+        secondaryArcProgress = easeOutCubic(clamp01((t - 0.58) / 0.32));
+        pinDropProgress = clamp01((t - 0.66) / 0.24);
 
-      // Phase 4 (70% -> 100%): leader line + callout reveal
-      leaderProgress = easeOutCubic(clamp01((t - 0.70) / 0.20));
-      calloutAlpha = easeOutCubic(clamp01((t - 0.74) / 0.26));
+        // Phase 4 (70% -> 100%): leader line + callout reveal
+        leaderProgress = easeOutCubic(clamp01((t - 0.70) / 0.20));
+        calloutAlpha = easeOutCubic(clamp01((t - 0.74) / 0.26));
 
-      // Single pulse ring upon pin landing
-      const pulseStart = animDuration * 0.84;
-      pulseProgress = elapsed >= pulseStart ? clamp01((elapsed - pulseStart) / pulseTailMs) : 0;
+        // Single pulse ring upon pin landing
+        const pulseStart = animDuration * 0.84;
+        pulseProgress = elapsed >= pulseStart ? clamp01((elapsed - pulseStart) / pulseTailMs) : 0;
+      } else {
+        nextAlpha = 0;
+        secondaryArcProgress = 0;
+        pinDropProgress = 0;
+        leaderProgress = 0;
+        calloutAlpha = 0;
+        pulseProgress = 1;
+      }
 
       draw();
 
@@ -589,15 +601,15 @@
         animFrame = 0;
         prevEntry = null;
         prevAlpha = 0;
-        nextAlpha = 1;
+        nextAlpha = activeEntry ? 1 : 0;
         travelArcAlpha = 0;
         travelFrom = null;
         travelTo = null;
-        secondaryArcProgress = 1;
-        pinDropProgress = 1;
+        secondaryArcProgress = activeEntry ? 1 : 0;
+        pinDropProgress = activeEntry ? 1 : 0;
         pulseProgress = 1;
-        leaderProgress = 1;
-        calloutAlpha = 1;
+        leaderProgress = activeEntry ? 1 : 0;
+        calloutAlpha = activeEntry ? 1 : 0;
         const endLl = vecToLonLat(targetVec);
         camLon = endLl[0];
         camLat = endLl[1];
@@ -608,7 +620,7 @@
 
     function computeCameraForEntry(entry) {
       if (!entry || !entry.geo || !entry.geo.primary) {
-        return { lon: 20, lat: 30, zoom: 1.25 };
+        return { lon: NEUTRAL_CAMERA.lon, lat: NEUTRAL_CAMERA.lat, zoom: NEUTRAL_CAMERA.zoom };
       }
       const p = entry.geo.primary;
       const s = entry.geo.secondary;
@@ -639,9 +651,13 @@
       calloutHtmlDirty = true;
 
       if (counterEl) {
-        counterEl.textContent = activeEntry && totalVisible > 0
-          ? `${activeEntry.era} · CASE ${activeIndex + 1} OF ${totalVisible}`
-          : "NO MATCHING CASES";
+        if (activeEntry && totalVisible > 0) {
+          counterEl.textContent = `${activeEntry.era} · CASE ${activeIndex + 1} OF ${totalVisible}`;
+        } else if (totalVisible > 0) {
+          counterEl.textContent = "STARTING LOCATION - ARGENTINA";
+        } else {
+          counterEl.textContent = "NO MATCHING CASES";
+        }
       }
 
       const target = computeCameraForEntry(activeEntry);
@@ -654,7 +670,8 @@
       animDuration = Math.round(Math.max(660, Math.min(1280, 620 + distDeg * 7.2)));
       zoomDipAmp = Math.min(0.42, (distDeg / 90) * 0.36);
 
-      if (immediate || isReducedMotion() || !activeEntry) {
+      const returningToNeutral = !activeEntry && hadPrior && totalVisible > 0;
+      if (immediate || isReducedMotion() || (!activeEntry && !returningToNeutral)) {
         camLon = target.lon;
         camLat = target.lat;
         camZoom = target.zoom;
@@ -664,10 +681,10 @@
         travelFrom = null;
         travelTo = null;
         travelArcAlpha = 0;
-        secondaryArcProgress = 1;
+        secondaryArcProgress = activeEntry ? 1 : 0;
         pinDropProgress = activeEntry ? 1 : 0;
         pulseProgress = 1;
-        leaderProgress = 1;
+        leaderProgress = activeEntry ? 1 : 0;
         calloutAlpha = activeEntry ? 1 : 0;
         draw();
         return;
@@ -677,7 +694,7 @@
       prevEntry = hadPrior ? priorEntry : null;
       prevAlpha = hadPrior ? 1 : 0;
       nextAlpha = 0;
-      if (hadPrior && activeEntry.geo && activeEntry.geo.primary && priorEntry !== activeEntry) {
+      if (hadPrior && activeEntry && activeEntry.geo && activeEntry.geo.primary && priorEntry !== activeEntry) {
         travelFrom = { lon: priorEntry.geo.primary.lon, lat: priorEntry.geo.primary.lat };
         travelTo = { lon: activeEntry.geo.primary.lon, lat: activeEntry.geo.primary.lat };
         travelArcProgress = 0;

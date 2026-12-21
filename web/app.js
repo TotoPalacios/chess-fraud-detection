@@ -34,7 +34,7 @@
     hosGlobe: null,
     hosObserver: null,
     hosVisibleItems: [],
-    hosActiveIdx: 0,
+    hosActiveIdx: -1,
     capabilities: { stockfish_available: false, mode: "zero_stockfish" }
   };
 
@@ -126,7 +126,7 @@
     if (target === "hallofshame" && state.hosGlobe) {
       requestAnimationFrame(() => {
         state.hosGlobe.resize();
-        const cur = state.hosVisibleItems[state.hosActiveIdx] || state.hosVisibleItems[0] || null;
+        const cur = state.hosActiveIdx >= 0 ? (state.hosVisibleItems[state.hosActiveIdx] || null) : null;
         state.hosGlobe.focusEntry(cur, state.hosActiveIdx, state.hosVisibleItems.length, true);
       });
     }
@@ -1591,6 +1591,17 @@
   function activateHosRailIndex(idx, immediate) {
     const items = state.hosVisibleItems || [];
     if (!items.length) return;
+    if (idx < 0) {
+      if (!immediate && state.hosActiveIdx === -1) return;
+      state.hosActiveIdx = -1;
+      document.querySelectorAll("#hosRail .hos-rail-item").forEach((li) => {
+        li.classList.remove("is-active");
+        li.setAttribute("aria-current", "false");
+      });
+      const globe = ensureHosGlobe();
+      if (globe) globe.focusEntry(null, -1, items.length, Boolean(immediate));
+      return;
+    }
     const clamped = Math.max(0, Math.min(items.length - 1, idx));
     if (!immediate && clamped === state.hosActiveIdx) return;
     state.hosActiveIdx = clamped;
@@ -1603,7 +1614,7 @@
     if (globe) globe.focusEntry(items[clamped], clamped, items.length, Boolean(immediate));
   }
 
-  function renderHallOfShame() {
+  function renderHallOfShame(activateFirst = false) {
     const fp = window.FAIRPLAY_DATA;
     if (!fp || !fp.hallOfShame) return;
     const hos = fp.hallOfShame;
@@ -1611,7 +1622,7 @@
 
     const items = filterAndSortHallOfShame(hos.entries, state.hosCategory, state.hosSearch, state.hosSort);
     state.hosVisibleItems = items;
-    state.hosActiveIdx = 0;
+    state.hosActiveIdx = activateFirst && items.length ? 0 : -1;
     el("hosMatchCount").textContent = `${items.length} case${items.length === 1 ? "" : "s"}`;
 
     if (state.hosObserver) {
@@ -1641,8 +1652,9 @@
       const p = (e.geo && e.geo.primary) || {};
       const locTxt = p.city && p.countryName ? `${p.city}, ${p.countryName}` : (e.countryOrEvent || "");
       const onlineTag = e.geo && e.geo.mode === "online" ? `<span class="badge badge-elevated">Online</span>` : "";
+      const isAct = state.hosActiveIdx === idx;
       return `
-        <li class="hos-rail-item${idx === 0 ? " is-active" : ""}${unsolved ? " is-unsolved" : ""}" data-hos-idx="${idx}" aria-current="${idx === 0 ? "step" : "false"}">
+        <li class="hos-rail-item${isAct ? " is-active" : ""}${unsolved ? " is-unsolved" : ""}" data-hos-idx="${idx}" aria-current="${isAct ? "step" : "false"}">
           <span class="hos-rail-year">${escapeHtml(e.era)}</span>
           <span class="hos-rail-axis" aria-hidden="true"><span class="hos-rail-node"></span></span>
           <div class="hos-rail-body">
@@ -1657,9 +1669,19 @@
       `;
     }).join("");
 
+    rail.querySelectorAll(".hos-rail-item").forEach((li) => {
+      li.addEventListener("click", () => {
+        activateHosRailIndex(Number(li.dataset.hosIdx), false);
+      });
+    });
+
     if (globe) {
       globe.resize();
-      globe.focusEntry(items[0], 0, items.length, true);
+      if (state.hosActiveIdx >= 0) {
+        globe.focusEntry(items[state.hosActiveIdx], state.hosActiveIdx, items.length, true);
+      } else {
+        globe.focusEntry(null, -1, items.length, true);
+      }
     }
 
     if (typeof IntersectionObserver === "function") {
@@ -1669,6 +1691,8 @@
           .sort((a, b) => Math.abs(a.boundingClientRect.top - window.innerHeight * 0.35) - Math.abs(b.boundingClientRect.top - window.innerHeight * 0.35));
         if (visible.length) {
           activateHosRailIndex(Number(visible[0].target.dataset.hosIdx), false);
+        } else if (rail.getBoundingClientRect().top > window.innerHeight * 0.45) {
+          activateHosRailIndex(-1, false);
         }
       }, { rootMargin: "-25% 0px -48% 0px", threshold: 0.05 });
 
@@ -2088,18 +2112,18 @@
         document.querySelectorAll("[data-hos-cat]").forEach((b) => {
           b.setAttribute("aria-pressed", b === btn ? "true" : "false");
         });
-        renderHallOfShame();
+        renderHallOfShame(true);
       });
     });
 
     el("hosSearch").addEventListener("input", (e) => {
       state.hosSearch = e.target.value;
-      renderHallOfShame();
+      renderHallOfShame(true);
     });
 
     el("hosSort").addEventListener("change", (e) => {
       state.hosSort = e.target.value;
-      renderHallOfShame();
+      renderHallOfShame(true);
     });
 
     el("hosResetBtn").addEventListener("click", () => {
@@ -2111,8 +2135,16 @@
       document.querySelectorAll("[data-hos-cat]").forEach((b) => {
         b.setAttribute("aria-pressed", b.dataset.hosCat === "All" ? "true" : "false");
       });
-      renderHallOfShame();
+      renderHallOfShame(false);
     });
+
+    window.addEventListener("scroll", () => {
+      if (state.view !== "hallofshame" || state.hosActiveIdx < 0) return;
+      const rail = el("hosRail");
+      if (rail && rail.getBoundingClientRect().top > window.innerHeight * 0.45) {
+        activateHosRailIndex(-1, false);
+      }
+    }, { passive: true });
 
     refreshCacheStats();
     renderRecentScans();
