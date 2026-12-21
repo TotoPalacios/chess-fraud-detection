@@ -263,9 +263,17 @@
           <div class="progress-track">
             <div class="progress-fill" id="progressFill"></div>
           </div>
+          <div class="progress-telemetry" id="progressTelemetry" style="display:none;">
+            <span class="telemetry-item mono" id="telemetryCount">0 / 0 opponents - 0 cached</span>
+            <span class="telemetry-item mono" id="telemetryRate">-- opp/s</span>
+            <span class="telemetry-item mono" id="telemetryEta">calculating pace...</span>
+          </div>
+          <div class="progress-live-state" id="progressLiveNote" style="display:none;"></div>
+          <div class="progress-reality-note" id="progressRealityNote" role="note" style="display:none;"></div>
           <div class="progress-controls">
             <button type="button" class="btn btn-sm" id="pauseScanBtn" aria-label="Pause or resume scan">Pause</button>
             <button type="button" class="btn btn-sm btn-ghost" id="stopScanBtn" aria-label="Stop scan">Stop</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="exportPartialBtn" disabled aria-label="Export partial banned results to CSV">Export partial CSV</button>
           </div>
         </div>
         <div class="status-msg" id="auditStatus" aria-live="polite"></div>

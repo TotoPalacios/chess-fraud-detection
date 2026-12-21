@@ -551,10 +551,44 @@
     el("sampleUnavailablePanel").style.display = "none";
     el("startScanBtn").disabled = true;
     el("pauseScanBtn").textContent = "Pause";
+    el("exportPartialBtn").disabled = true;
+    el("exportPartialBtn").textContent = "Export partial CSV";
     el("auditStatus").textContent = "";
     el("auditStatus").className = "status-msg";
     el("progressFill").style.transform = "scaleX(0.06)";
+    el("progressTelemetry").style.display = "none";
+    el("progressLiveNote").style.display = "none";
+    el("progressLiveNote").className = "progress-live-state";
+    el("progressRealityNote").style.display = "none";
     setScanStep("profile");
+
+    const pace = {
+      oppStartAt: 0,
+      lastSampleAt: 0,
+      lastUncachedDone: 0,
+      ewmaRate: 0,
+      pausedAt: 0,
+      pausedTotalMs: 0,
+      lastThrottleAt: 0,
+      rateLimitHits: 0
+    };
+    state.scanPace = pace;
+
+    const formatEta = (sec) => {
+      if (!Number.isFinite(sec) || sec <= 0) return "< 1s left";
+      if (sec < 60) return `~${Math.max(1, Math.round(sec))}s left`;
+      const mins = Math.round(sec / 60);
+      if (mins < 60) return `~${mins}m left`;
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      return m > 0 ? `~${h}h ${m}m left` : `~${h}h left`;
+    };
+
+    if (state.platform === "chesscom" && (state.period === "all" || state.period === "3y")) {
+      el("progressRealityNote").style.display = "block";
+      el("progressRealityNote").textContent =
+        "Long Chess.com window selected: Chess.com has no batch opponent API and enforces per-IP rate limits. Expect several minutes on uncached accounts. You can Pause, Stop, or export partial CSV results at any time.";
+    }
 
     try {
       const opts = {
@@ -563,17 +597,105 @@
         timeControls: Array.from(state.timeControls),
         contact: el("contactInput").value.trim(),
         useProxy: Boolean(state.capabilities.chesscom_proxy_available),
-        onProgress: ({ label, done, total }) => {
+        onProgress: (info) => {
+          const { phase, label, done, total, cached, uncachedDone, uncachedTotal, rateLimitHits, rateLimitedNow } = info;
           el("progressLabel").textContent = label;
-          el("progressMeta").textContent = `${done} / ${total}`;
+          el("progressMeta").textContent = `${Number(done || 0).toLocaleString()} / ${Number(total || 0).toLocaleString()}`;
           const ratio = total > 0 ? Math.min(1, done / total) : 0.08;
           el("progressFill").style.transform = `scaleX(${ratio.toFixed(3)})`;
+
           const low = String(label || "").toLowerCase();
-          if (low.includes("opponent") || low.includes("profile")) setScanStep("opponents");
-          else if (low.includes("archive") || low.includes("game")) setScanStep("archives");
+          if (phase === "opponents" || low.includes("opponent")) {
+            setScanStep("opponents");
+            const now = performance.now();
+            if (!pace.oppStartAt) {
+              pace.oppStartAt = now;
+              pace.lastSampleAt = now;
+              pace.lastUncachedDone = uncachedDone || 0;
+            }
+            if (rateLimitedNow) pace.lastThrottleAt = now;
+            if (typeof rateLimitHits === "number") pace.rateLimitHits = rateLimitHits;
+
+            const uDone = Number(uncachedDone || 0);
+            const uTotal = Number(uncachedTotal || 0);
+            const cHits = Number(cached || 0);
+            const tOpps = Number(total || 0);
+
+            const dtSec = (now - pace.lastSampleAt) / 1000;
+            const dDone = uDone - pace.lastUncachedDone;
+            if (dtSec >= 0.4 && dDone > 0) {
+              const instRate = dDone / dtSec;
+              pace.ewmaRate = pace.ewmaRate > 0 ? (0.25 * instRate + 0.75 * pace.ewmaRate) : instRate;
+              pace.lastSampleAt = now;
+              pace.lastUncachedDone = uDone;
+            }
+
+            const cachePct = tOpps > 0 ? Math.round((cHits / tOpps) * 100) : 0;
+            el("progressTelemetry").style.display = "flex";
+            el("telemetryCount").textContent = cHits > 0
+              ? `${Number(done || 0).toLocaleString()} / ${tOpps.toLocaleString()} opponents - ${cHits.toLocaleString()} cached (${cachePct}%)`
+              : `${Number(done || 0).toLocaleString()} / ${tOpps.toLocaleString()} opponents - 0 cached`;
+
+            const activeElapsedSec = Math.max(0, (now - pace.oppStartAt - pace.pausedTotalMs) / 1000);
+            const throttledRecently = rateLimitedNow || (pace.lastThrottleAt > 0 && now - pace.lastThrottleAt < 6000);
+            const remaining = Math.max(0, uTotal - uDone);
+
+            if (uTotal === 0) {
+              el("telemetryRate").textContent = "all cached";
+              el("telemetryEta").textContent = "0s left";
+              el("telemetryEta").className = "telemetry-item mono";
+            } else if (uDone >= 8 && activeElapsedSec >= 1.5 && pace.ewmaRate > 0) {
+              el("telemetryRate").textContent = `${pace.ewmaRate.toFixed(1)} opp/s`;
+              const etaBase = formatEta(remaining / pace.ewmaRate);
+              el("telemetryEta").textContent = throttledRecently
+                ? `${etaBase} (worst-case if rate-limited)`
+                : etaBase;
+              el("telemetryEta").className = throttledRecently ? "telemetry-item mono is-warn" : "telemetry-item mono";
+            } else {
+              el("telemetryRate").textContent = "-- opp/s";
+              el("telemetryEta").textContent = "calculating pace...";
+              el("telemetryEta").className = "telemetry-item mono";
+            }
+
+            const liveNote = el("progressLiveNote");
+            liveNote.style.display = "block";
+            if (ctrl.isPaused()) {
+              liveNote.className = "progress-live-state is-paused";
+              liveNote.textContent = "Paused by user - click Resume to continue or export partial results below.";
+            } else if (throttledRecently) {
+              liveNote.className = "progress-live-state is-throttled";
+              liveNote.textContent = `Rate-limited by API (HTTP 429, ${pace.rateLimitHits} hits) - backing off automatically, not frozen.`;
+            } else if (state.platform === "lichess") {
+              liveNote.className = "progress-live-state";
+              liveNote.textContent = "Active - batching up to 300 Lichess accounts per request.";
+            } else {
+              liveNote.className = "progress-live-state";
+              liveNote.textContent = pace.rateLimitHits > 0
+                ? `Active - adaptive pacing after ${pace.rateLimitHits} rate-limit hits (live results updating below).`
+                : "Active - fetching opponent profiles (live results updating below).";
+            }
+
+            if (state.platform === "chesscom" && uTotal > 1000) {
+              el("progressRealityNote").style.display = "block";
+              el("progressRealityNote").textContent =
+                `Large scan (${uTotal.toLocaleString()} uncached opponents): Chess.com has no batch profile API and enforces per-IP rate limits. Expect several minutes (longer if 429-throttled). Use 6m for a quick check, or Pause / Stop and export partial CSV at any time.`;
+            }
+          } else if (phase === "archives" || low.includes("archive") || low.includes("game")) {
+            setScanStep("archives");
+          } else if (phase === "profile") {
+            setScanStep("profile");
+          }
         },
-        onStatus: (msg) => {
+        onStatus: (msg, meta) => {
           el("auditStatus").textContent = msg;
+          if (meta && meta.state === "throttled") {
+            pace.lastThrottleAt = performance.now();
+            if (typeof meta.rateLimitHits === "number") pace.rateLimitHits = meta.rateLimitHits;
+            const liveNote = el("progressLiveNote");
+            liveNote.style.display = "block";
+            liveNote.className = "progress-live-state is-throttled";
+            liveNote.textContent = msg;
+          }
         },
         onPartialUpdate: (partialGames, cacheHits) => {
           const partialSummary = window.ChessAuditClient.summarizeAudit(partialGames, false);
@@ -585,6 +707,10 @@
             behavioralSignals: null,
             summary: partialSummary
           };
+          const partialRows = partialSummary.rows.length;
+          const partialBtn = el("exportPartialBtn");
+          partialBtn.disabled = partialRows === 0;
+          partialBtn.textContent = partialRows > 0 ? `Export partial CSV (${partialRows})` : "Export partial CSV";
           el("auditSkeleton").style.display = "none";
           renderAuditResults();
         }
@@ -616,6 +742,12 @@
       el("progressFill").style.transform = "scaleX(1)";
       setScanStep("done");
       el("progressLabel").textContent = "Scan complete";
+      el("telemetryEta").textContent = "done";
+      el("telemetryEta").className = "telemetry-item mono";
+      el("progressLiveNote").className = "progress-live-state";
+      el("progressLiveNote").textContent = "Complete - cached opponent profiles saved for future scans.";
+      el("exportPartialBtn").disabled = summary.rows.length === 0;
+      el("exportPartialBtn").textContent = summary.rows.length > 0 ? `Export partial CSV (${summary.rows.length})` : "Export partial CSV";
 
       const t = raw.timings || {};
       const parseMs = (t.parseMs || 0) + summaryMs;
@@ -644,7 +776,10 @@
     } catch (err) {
       el("auditSkeleton").style.display = "none";
       if (err.name === "AbortError") {
-        el("auditStatus").textContent = "Scan stopped.";
+        el("auditStatus").textContent = "Scan stopped. Any partial results found so far remain below.";
+        el("progressLiveNote").style.display = "block";
+        el("progressLiveNote").className = "progress-live-state is-paused";
+        el("progressLiveNote").textContent = "Stopped by user - partial results remain accessible below.";
       } else {
         el("auditStatus").textContent = `Scan failed: ${err.message}`;
         el("auditStatus").className = "status-msg error";
@@ -652,6 +787,7 @@
     } finally {
       el("startScanBtn").disabled = false;
       state.scanController = null;
+      state.scanPace = null;
     }
   }
 
@@ -1812,16 +1948,41 @@
     el("pauseScanBtn").addEventListener("click", () => {
       if (!state.scanController) return;
       if (state.scanController.isPaused()) {
+        if (state.scanPace && state.scanPace.pausedAt) {
+          state.scanPace.pausedTotalMs += performance.now() - state.scanPace.pausedAt;
+          state.scanPace.pausedAt = 0;
+          state.scanPace.lastSampleAt = performance.now();
+        }
         state.scanController.resume();
         el("pauseScanBtn").textContent = "Pause";
+        el("progressLiveNote").style.display = "block";
+        el("progressLiveNote").className = "progress-live-state";
+        el("progressLiveNote").textContent = "Resumed - fetching opponent profiles...";
       } else {
+        if (state.scanPace) state.scanPace.pausedAt = performance.now();
         state.scanController.pause();
         el("pauseScanBtn").textContent = "Resume";
+        el("progressLiveNote").style.display = "block";
+        el("progressLiveNote").className = "progress-live-state is-paused";
+        el("progressLiveNote").textContent = "Paused by user - click Resume to continue or export partial results below.";
       }
     });
 
     el("stopScanBtn").addEventListener("click", () => {
       if (state.scanController) state.scanController.stop();
+    });
+
+    el("exportPartialBtn").addEventListener("click", () => {
+      if (!state.auditResult || !state.auditResult.summary || !state.auditResult.summary.rows.length) return;
+      const rows = state.auditResult.summary.rows;
+      const csv = window.ChessAuditClient.formatAuditCsv(rows);
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `ban_audit_partial_${(state.auditResult.username || "player").replace(/[^a-zA-Z0-9_-]/g, "")}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
     });
 
     document.querySelectorAll("[data-closure]").forEach((btn) => {

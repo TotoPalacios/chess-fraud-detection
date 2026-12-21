@@ -342,7 +342,13 @@
         if (stats) stats.rateLimitHits = (stats.rateLimitHits || 0) + 1;
         const retryAfter = parseInt(resp.headers.get("Retry-After") || "0", 10);
         const waitMs = retryAfter > 0 ? Math.min(retryAfter * 1000, 30000) : delayMs;
-        if (onStatus) onStatus(`Rate limited (HTTP 429). Backing off ${Math.ceil(waitMs / 1000)}s...`);
+        const waitSec = Math.max(1, Math.ceil(waitMs / 1000));
+        if (onStatus) {
+          onStatus(
+            `Rate-limited (HTTP 429, hit #${stats ? stats.rateLimitHits : attempt + 1}) - retrying in ${waitSec}s (not frozen)...`,
+            { state: "throttled", waitSec, rateLimitHits: stats ? stats.rateLimitHits : attempt + 1 }
+          );
+        }
         await sleep(waitMs, signal);
         delayMs = Math.min(delayMs * 2, 30000);
         continue;
@@ -406,7 +412,12 @@
     const archiveCache = loadArchiveCache();
     let cacheHits = 0;
 
-    opts.onProgress({ label: `Loading ${user} profile and archives...`, done: 0, total: 1 });
+    opts.onProgress({
+      phase: "profile",
+      label: `Loading ${user} profile and archives...`,
+      done: 0,
+      total: 1
+    });
     const tProf0 = performance.now();
     const [profResp, archResp] = await Promise.all([
       fetchWithBackoff(ccUrl(`/pub/player/${encodeURIComponent(user)}`), { headers: reqHeaders }, controller.signal, opts.onStatus, timings),
@@ -570,6 +581,18 @@
     let lastPartialEmitAt = 0;
     const totalOpps = opponents.size;
 
+    opts.onProgress({
+      phase: "opponents",
+      label: `Checking opponent profiles...`,
+      done: cacheHits,
+      total: totalOpps,
+      cached: cacheHits,
+      uncachedDone: 0,
+      uncachedTotal: uncachedOpps.length,
+      rateLimitHits: timings.rateLimitHits,
+      rateLimitedNow: false
+    });
+
     const poolStats = await runAdaptivePool(
       uncachedOpps,
       async (oppName) => {
@@ -601,11 +624,18 @@
           saveCache(cache);
           lastSaveAt = now;
         }
-        if (checkedUncached % 4 === 0 || checkedUncached === uncachedOpps.length) {
+        const hit429 = timings.rateLimitHits > prev429;
+        if (checkedUncached % 4 === 0 || checkedUncached === uncachedOpps.length || hit429) {
           opts.onProgress({
-            label: `Checking opponents ${cacheHits + checkedUncached} / ${totalOpps} (${cacheHits} cached)...`,
+            phase: "opponents",
+            label: `Checking opponent profiles...`,
             done: cacheHits + checkedUncached,
-            total: totalOpps
+            total: totalOpps,
+            cached: cacheHits,
+            uncachedDone: checkedUncached,
+            uncachedTotal: uncachedOpps.length,
+            rateLimitHits: timings.rateLimitHits,
+            rateLimitedNow: hit429
           });
         }
         if (opts.onPartialUpdate && now - lastPartialEmitAt > 900) {
@@ -616,7 +646,7 @@
           }
           opts.onPartialUpdate(scannedGames, cacheHits);
         }
-        return { rateLimited: timings.rateLimitHits > prev429, cooldownMs: 800 };
+        return { rateLimited: hit429, cooldownMs: 800 };
       },
       { maxConcurrency: 5, initialConcurrency: 4, minConcurrency: 2 }
     );
@@ -769,13 +799,21 @@
     const batchHeaders = { "Content-Type": "text/plain", Accept: "application/json" };
     if (opts.lichessToken) batchHeaders.Authorization = `Bearer ${opts.lichessToken}`;
 
+    const totalLichessOpps = opponents.size;
     for (let i = 0; i < toFetch.length; i += 300) {
       await controller.waitIfPaused();
       const batch = toFetch.slice(i, i + 300);
+      const batchDone = Math.min(i + batch.length, toFetch.length);
       opts.onProgress({
-        label: `Batch-checking opponents ${Math.min(i + batch.length, toFetch.length)} of ${toFetch.length} (${cacheHits} cached)...`,
-        done: Math.min(i + batch.length, toFetch.length),
-        total: toFetch.length
+        phase: "opponents",
+        label: `Batch-checking Lichess opponents (up to 300/req)...`,
+        done: cacheHits + batchDone,
+        total: totalLichessOpps,
+        cached: cacheHits,
+        uncachedDone: batchDone,
+        uncachedTotal: toFetch.length,
+        rateLimitHits: timings.rateLimitHits,
+        rateLimitedNow: false
       });
       const resp = await fetchWithBackoff(
         "https://lichess.org/api/users",
