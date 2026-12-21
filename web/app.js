@@ -35,6 +35,7 @@
     hosObserver: null,
     hosVisibleItems: [],
     hosActiveIdx: -1,
+    hosManualScrollY: null,
     capabilities: { stockfish_available: false, mode: "zero_stockfish" }
   };
 
@@ -1614,6 +1615,39 @@
     if (globe) globe.focusEntry(items[clamped], clamped, items.length, Boolean(immediate));
   }
 
+  function pickHosRailIndexFromViewport() {
+    const nodes = Array.from(document.querySelectorAll("#hosRail .hos-rail-item"));
+    if (!nodes.length) return -1;
+    // On first entry past the stage bottom, always launch into Case 1 if it is still visible
+    if (state.hosActiveIdx < 0) {
+      const firstRect = nodes[0].getBoundingClientRect();
+      if (firstRect.bottom > 80) return 0;
+    }
+    const targetY = Math.min(window.innerHeight * 0.24, 210);
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (const node of nodes) {
+      const r = node.getBoundingClientRect();
+      if (r.bottom < 80 || r.top > window.innerHeight - 60) continue;
+      const dist = Math.abs(r.top - targetY);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = Number(node.dataset.hosIdx);
+      }
+    }
+    return bestIdx;
+  }
+  function isHosAtStageBottom() {
+    const split = el("hosSplitLayout");
+    if (!split) return false;
+    const splitTop = split.getBoundingClientRect().top;
+    const stageEl = el("hosGlobeStage");
+    const stageH = stageEl ? stageEl.getBoundingClientRect().height : Math.max(560, window.innerHeight - 96);
+    const initialStageBottom = splitTop + stageH;
+    // Fire only when the bottom edge of the initial map stage reaches the viewport bottom (24px tolerance)
+    return initialStageBottom <= window.innerHeight + 24;
+  }
+
   function renderHallOfShame(activateFirst = false) {
     const fp = window.FAIRPLAY_DATA;
     if (!fp || !fp.hallOfShame) return;
@@ -1623,6 +1657,7 @@
     const items = filterAndSortHallOfShame(hos.entries, state.hosCategory, state.hosSearch, state.hosSort);
     state.hosVisibleItems = items;
     state.hosActiveIdx = activateFirst && items.length ? 0 : -1;
+    state.hosManualScrollY = activateFirst ? window.scrollY : null;
     el("hosMatchCount").textContent = `${items.length} case${items.length === 1 ? "" : "s"}`;
 
     if (state.hosObserver) {
@@ -1671,6 +1706,7 @@
 
     rail.querySelectorAll(".hos-rail-item").forEach((li) => {
       li.addEventListener("click", () => {
+        state.hosManualScrollY = window.scrollY;
         activateHosRailIndex(Number(li.dataset.hosIdx), false);
       });
     });
@@ -1685,14 +1721,12 @@
     }
 
     if (typeof IntersectionObserver === "function") {
-      state.hosObserver = new IntersectionObserver((entries) => {
-        const visible = entries
-          .filter((en) => en.isIntersecting)
-          .sort((a, b) => Math.abs(a.boundingClientRect.top - window.innerHeight * 0.35) - Math.abs(b.boundingClientRect.top - window.innerHeight * 0.35));
-        if (visible.length) {
-          activateHosRailIndex(Number(visible[0].target.dataset.hosIdx), false);
-        } else if (rail.getBoundingClientRect().top > window.innerHeight * 0.45) {
-          activateHosRailIndex(-1, false);
+      state.hosObserver = new IntersectionObserver(() => {
+        if (!isHosAtStageBottom()) return;
+        const idx = pickHosRailIndexFromViewport();
+        if (idx >= 0) {
+          state.hosManualScrollY = null;
+          activateHosRailIndex(idx, false);
         }
       }, { rootMargin: "-25% 0px -48% 0px", threshold: 0.05 });
 
@@ -2139,9 +2173,17 @@
     });
 
     window.addEventListener("scroll", () => {
-      if (state.view !== "hallofshame" || state.hosActiveIdx < 0) return;
-      const rail = el("hosRail");
-      if (rail && rail.getBoundingClientRect().top > window.innerHeight * 0.45) {
+      if (state.view !== "hallofshame" || !state.hosVisibleItems.length) return;
+      if (isHosAtStageBottom()) {
+        state.hosManualScrollY = null;
+        if (state.hosActiveIdx < 0) {
+          activateHosRailIndex(0, false);
+        }
+      } else if (state.hosActiveIdx >= 0) {
+        if (state.hosManualScrollY !== null && Math.abs(window.scrollY - state.hosManualScrollY) <= 12) {
+          return;
+        }
+        state.hosManualScrollY = null;
         activateHosRailIndex(-1, false);
       }
     }, { passive: true });
