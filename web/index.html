@@ -731,7 +731,18 @@
         </div>
       </div>
 
-      <div class="hos-grid" id="hosGrid"></div>
+      <div class="hos-split-layout" id="hosSplitLayout">
+        <div class="hos-globe-col">
+          <div class="hos-globe-stage" id="hosGlobeStage">
+            <canvas id="hosGlobeCanvas" class="hos-globe-canvas" aria-hidden="true"></canvas>
+            <svg id="hosLeaderSvg" class="hos-leader-svg" aria-hidden="true"></svg>
+            <div class="hos-stage-counter mono" id="hosStageCounter"></div>
+            <article class="hos-callout" id="hosCallout" hidden aria-live="polite"></article>
+          </div>
+        </div>
+
+        <ol class="hos-rail" id="hosRail" aria-label="Hall of Shame chronological timeline"></ol>
+      </div>
 
       <div id="hosEmpty" class="panel empty-state empty-animated" style="display:none;">
         <div class="empty-vignette" aria-hidden="true">
@@ -805,6 +816,8 @@
   <script src="showcase_data.js"></script>
   <script src="sample_audit_data.js"></script>
   <script src="fairplay_data.js"></script>
+  <script src="world_data.js"></script>
+  <script src="world_map.js"></script>
   <script src="chess_audit.js"></script>
   <script src="app.js"></script>
 </body>

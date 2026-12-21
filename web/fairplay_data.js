@@ -257,7 +257,13 @@ window.FAIRPLAY_DATA = {
         sources: [
           { label: "ChessCheaters Hall of Fame", url: "https://chesscheaters.com/hall-of-fame" },
           { label: "Simple Wikipedia: The Turk", url: "https://simple.wikipedia.org/wiki/The_Turk" }
-        ]
+        ],
+        geo: {
+          primary: { countryIso: "040", countryName: "Austria", city: "Vienna", lat: 48.2082, lon: 16.3738, zoom: 1.85 },
+          secondary: { countryIso: "840", countryName: "United States", lat: 39.9526, lon: -75.1652, label: "Destroyed in Philadelphia fire, 1854" },
+          mode: "otb",
+          badge: ""
+        }
       },
       {
         id: "john-von-neumann",
@@ -275,7 +281,13 @@ window.FAIRPLAY_DATA = {
         sources: [
           { label: "ChessCheaters Hall of Fame", url: "https://chesscheaters.com/hall-of-fame" },
           { label: "Ken Regan: JuneCLarticleKWR.pdf", url: "https://cse.buffalo.edu/~regan/personal/JuneCLarticleKWR.pdf" }
-        ]
+        ],
+        geo: {
+          primary: { countryIso: "840", countryName: "United States", city: "Philadelphia", lat: 39.9526, lon: -75.1652, zoom: 2.05 },
+          secondary: null,
+          mode: "otb",
+          badge: ""
+        }
       },
       {
         id: "alexandru-crisan",
@@ -293,7 +305,13 @@ window.FAIRPLAY_DATA = {
         sources: [
           { label: "ChessCheaters Hall of Fame", url: "https://chesscheaters.com/hall-of-fame" },
           { label: "Wikipedia: Cheating in chess", url: "https://en.wikipedia.org/wiki/Cheating_in_chess" }
-        ]
+        ],
+        geo: {
+          primary: { countryIso: "642", countryName: "Romania", city: "Bucharest", lat: 44.4268, lon: 26.1025, zoom: 2.35 },
+          secondary: null,
+          mode: "otb",
+          badge: ""
+        }
       },
       {
         id: "umakant-sharma",
@@ -311,7 +329,13 @@ window.FAIRPLAY_DATA = {
         sources: [
           { label: "ChessBase: India player gets ten-year ban", url: "https://en.chessbase.com/post/india-player-gets-ten-year-ban-for-cheating" },
           { label: "Wikipedia: Cheating in chess", url: "https://en.wikipedia.org/wiki/Cheating_in_chess" }
-        ]
+        ],
+        geo: {
+          primary: { countryIso: "356", countryName: "India", city: "New Delhi", lat: 28.6139, lon: 77.2090, zoom: 2.15 },
+          secondary: null,
+          mode: "otb",
+          badge: ""
+        }
       },
       {
         id: "feller-hauchard-marzolo",
@@ -329,7 +353,13 @@ window.FAIRPLAY_DATA = {
         sources: [
           { label: "Wikipedia: Cheating in chess", url: "https://en.wikipedia.org/wiki/Cheating_in_chess" },
           { label: "Wikipedia: Sebastien Feller", url: "https://en.wikipedia.org/wiki/S%C3%A9bastien_Feller" }
-        ]
+        ],
+        geo: {
+          primary: { countryIso: "643", countryName: "Russia", city: "Khanty-Mansiysk", lat: 61.0042, lon: 69.0019, zoom: 1.95 },
+          secondary: { countryIso: "250", countryName: "France", lat: 48.8566, lon: 2.3522, label: "French team & suspension" },
+          mode: "otb",
+          badge: ""
+        }
       },
       {
         id: "borislav-ivanov",
@@ -347,7 +377,13 @@ window.FAIRPLAY_DATA = {
         sources: [
           { label: "ChessCheaters Hall of Fame", url: "https://chesscheaters.com/hall-of-fame" },
           { label: "Wikipedia: Cheating in chess", url: "https://en.wikipedia.org/wiki/Cheating_in_chess" }
-        ]
+        ],
+        geo: {
+          primary: { countryIso: "191", countryName: "Croatia", city: "Zadar", lat: 44.1194, lon: 15.2314, zoom: 2.45 },
+          secondary: { countryIso: "100", countryName: "Bulgaria", lat: 42.6977, lon: 23.3219, label: "Nationality & 2013 federation ban" },
+          mode: "otb",
+          badge: "Unsolved"
+        }
       },
       {
         id: "gaioz-nigalidze",
@@ -365,7 +401,13 @@ window.FAIRPLAY_DATA = {
         sources: [
           { label: "ChessCheaters Hall of Fame", url: "https://chesscheaters.com/hall-of-fame" },
           { label: "Wikipedia: Cheating in chess", url: "https://en.wikipedia.org/wiki/Cheating_in_chess" }
-        ]
+        ],
+        geo: {
+          primary: { countryIso: "784", countryName: "United Arab Emirates", city: "Dubai", lat: 25.2048, lon: 55.2708, zoom: 2.25 },
+          secondary: { countryIso: "268", countryName: "Georgia", lat: 41.7151, lon: 44.8271, label: "National champion" },
+          mode: "otb",
+          badge: ""
+        }
       },
       {
         id: "igors-rausis",
@@ -383,7 +425,13 @@ window.FAIRPLAY_DATA = {
         sources: [
           { label: "ChessCheaters Hall of Fame", url: "https://chesscheaters.com/hall-of-fame" },
           { label: "Wikipedia: Cheating in chess", url: "https://en.wikipedia.org/wiki/Cheating_in_chess" }
-        ]
+        ],
+        geo: {
+          primary: { countryIso: "250", countryName: "France", city: "Strasbourg", lat: 48.5734, lon: 7.7521, zoom: 2.4 },
+          secondary: { countryIso: "203", countryName: "Czechia", lat: 50.0755, lon: 14.4378, label: "Represented federation" },
+          mode: "otb",
+          badge: ""
+        }
       },
       {
         id: "tigran-petrosian",
@@ -400,7 +448,13 @@ window.FAIRPLAY_DATA = {
         verdict: "Armenia Eagles disqualified; both Chess.com and the PRO Chess League issued lifetime bans.",
         sources: [
           { label: "Wikipedia: Cheating in chess", url: "https://en.wikipedia.org/wiki/Cheating_in_chess" }
-        ]
+        ],
+        geo: {
+          primary: { countryIso: "051", countryName: "Armenia", city: "Yerevan", lat: 40.1792, lon: 44.4991, zoom: 2.45 },
+          secondary: null,
+          mode: "online",
+          badge: "Online"
+        }
       },
       {
         id: "kirill-shevchenko",
@@ -418,7 +472,13 @@ window.FAIRPLAY_DATA = {
         sources: [
           { label: "FIDE Ethics Decision (Case 06/2024A)", url: "https://ethics.fide.com/wp-content/uploads/2025/08/Case_06_2024A_decision_final.pdf" },
           { label: "ChessBase: Kirill Shevchenko apologises", url: "https://en.chessbase.com/post/kirill-shevchenko-apologises" }
-        ]
+        ],
+        geo: {
+          primary: { countryIso: "724", countryName: "Spain", city: "Melilla", lat: 35.2923, lon: -2.9381, zoom: 2.15 },
+          secondary: { countryIso: "642", countryName: "Romania", lat: 44.4268, lon: 26.1025, label: "Represented federation" },
+          mode: "otb",
+          badge: ""
+        }
       }
     ]
   }

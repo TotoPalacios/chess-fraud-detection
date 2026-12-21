@@ -31,6 +31,10 @@
     hosCategory: "All",
     hosSearch: "",
     hosSort: "oldest",
+    hosGlobe: null,
+    hosObserver: null,
+    hosVisibleItems: [],
+    hosActiveIdx: 0,
     capabilities: { stockfish_available: false, mode: "zero_stockfish" }
   };
 
@@ -118,6 +122,13 @@
     });
     if (target === "cheatmeter") {
       animateCheatMeterDonut();
+    }
+    if (target === "hallofshame" && state.hosGlobe) {
+      requestAnimationFrame(() => {
+        state.hosGlobe.resize();
+        const cur = state.hosVisibleItems[state.hosActiveIdx] || state.hosVisibleItems[0] || null;
+        state.hosGlobe.focusEntry(cur, state.hosActiveIdx, state.hosVisibleItems.length, true);
+      });
     }
     if (updateHash && history && history.replaceState) {
       history.replaceState(null, "", `#${target}`);
@@ -1339,6 +1350,82 @@
     return `<div class="hos-pawn-meter" aria-label="${escapeHtml(label)}"><span class="hos-pawn-icons">${icons}</span><span class="mono">${escapeHtml(label)}</span></div>`;
   }
 
+  function buildHosCalloutHtml(e) {
+    const unsolved = e.status === "Unsolved" || e.shameScore === null;
+    const verdictCls = unsolved ? "badge-unsolved" : "badge-high";
+    const catSprite = HOS_CATEGORY_SPRITES[e.category] || "#sprite-cat-unsolved";
+    const geo = e.geo || {};
+    const p = geo.primary || {};
+    const s = geo.secondary || null;
+    const locText = p.city && p.countryName ? `${p.city}, ${p.countryName}` : (e.countryOrEvent || "");
+    const onlineBadge = geo.mode === "online" ? `<span class="badge badge-elevated">Online</span>` : "";
+    const secLine = s && s.countryName
+      ? `<div class="hos-callout-sec">Linked: ${escapeHtml(s.countryName)}${s.label ? ` (${escapeHtml(s.label)})` : ""}</div>`
+      : "";
+    const sourcesHtml = (e.sources || []).map((src) => {
+      const href = safeHttpsUrl(src.url);
+      return href ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(src.label)}</a>` : "";
+    }).filter(Boolean).join("");
+
+    const calloutEl = el("hosCallout");
+    if (calloutEl) calloutEl.classList.toggle("is-unsolved", unsolved);
+
+    return `
+      <div class="hos-callout-top">
+        <span class="hos-callout-loc">${escapeHtml(e.era)} &middot; ${escapeHtml(locText)} ${onlineBadge}</span>
+        <span class="badge ${verdictCls}">${escapeHtml(e.verdictBadge)}</span>
+      </div>
+      <div>
+        <h3>${escapeHtml(e.name)}</h3>
+        ${secLine}
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <span class="badge badge-elevated"><svg class="ui-icon" width="12" height="12" aria-hidden="true"><use href="${catSprite}"/></svg> ${escapeHtml(e.category)}</span>
+        ${renderPawnMeter(e.shameScore)}
+      </div>
+      <p class="hos-callout-story">${escapeHtml(e.story)}</p>
+      <div class="hos-meta-block"><strong>How they cheated</strong>${escapeHtml(e.howTheyCheated)}</div>
+      <div class="hos-meta-block"><strong>The verdict</strong>${escapeHtml(e.verdict)}</div>
+      <div class="hos-callout-footer">
+        <div class="hos-sources">${sourcesHtml}</div>
+      </div>
+    `;
+  }
+
+  function ensureHosGlobe() {
+    if (state.hosGlobe || !window.HallOfShameGlobe) return state.hosGlobe;
+    const stageEl = el("hosGlobeStage");
+    const canvas = el("hosGlobeCanvas");
+    const leaderSvg = el("hosLeaderSvg");
+    const calloutEl = el("hosCallout");
+    const counterEl = el("hosStageCounter");
+    if (!stageEl || !canvas || !leaderSvg || !calloutEl) return null;
+    state.hosGlobe = window.HallOfShameGlobe.create({
+      stageEl,
+      canvas,
+      leaderSvg,
+      calloutEl,
+      counterEl,
+      renderCalloutHtml: buildHosCalloutHtml
+    });
+    return state.hosGlobe;
+  }
+
+  function activateHosRailIndex(idx, immediate) {
+    const items = state.hosVisibleItems || [];
+    if (!items.length) return;
+    const clamped = Math.max(0, Math.min(items.length - 1, idx));
+    if (!immediate && clamped === state.hosActiveIdx) return;
+    state.hosActiveIdx = clamped;
+    document.querySelectorAll("#hosRail .hos-rail-item").forEach((li) => {
+      const isAct = Number(li.dataset.hosIdx) === clamped;
+      li.classList.toggle("is-active", isAct);
+      li.setAttribute("aria-current", isAct ? "step" : "false");
+    });
+    const globe = ensureHosGlobe();
+    if (globe) globe.focusEntry(items[clamped], clamped, items.length, Boolean(immediate));
+  }
+
   function renderHallOfShame() {
     const fp = window.FAIRPLAY_DATA;
     if (!fp || !fp.hallOfShame) return;
@@ -1346,49 +1433,70 @@
     el("hosHouseRules").textContent = hos.houseRules || "";
 
     const items = filterAndSortHallOfShame(hos.entries, state.hosCategory, state.hosSearch, state.hosSort);
+    state.hosVisibleItems = items;
+    state.hosActiveIdx = 0;
     el("hosMatchCount").textContent = `${items.length} case${items.length === 1 ? "" : "s"}`;
 
-    const grid = el("hosGrid");
+    if (state.hosObserver) {
+      state.hosObserver.disconnect();
+      state.hosObserver = null;
+    }
+
+    const rail = el("hosRail");
+    const split = el("hosSplitLayout");
     const emptyEl = el("hosEmpty");
+    const globe = ensureHosGlobe();
+
     if (!items.length) {
-      grid.innerHTML = "";
+      rail.innerHTML = "";
+      split.style.display = "none";
       emptyEl.style.display = "block";
+      if (globe) globe.focusEntry(null, 0, 0, true);
       return;
     }
+
+    split.style.display = "grid";
     emptyEl.style.display = "none";
 
-    grid.innerHTML = items.map((e) => {
+    rail.innerHTML = items.map((e, idx) => {
       const unsolved = e.status === "Unsolved" || e.shameScore === null;
-      const verdictCls = unsolved ? "badge-unsolved" : "badge-high";
-      const sourcesHtml = (e.sources || []).map((s) => {
-        const href = safeHttpsUrl(s.url);
-        return href ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(s.label)}</a>` : "";
-      }).filter(Boolean).join("");
-
       const catSprite = HOS_CATEGORY_SPRITES[e.category] || "#sprite-cat-unsolved";
+      const p = (e.geo && e.geo.primary) || {};
+      const locTxt = p.city && p.countryName ? `${p.city}, ${p.countryName}` : (e.countryOrEvent || "");
+      const onlineTag = e.geo && e.geo.mode === "online" ? `<span class="badge badge-elevated">Online</span>` : "";
       return `
-        <article class="hos-card${unsolved ? " is-unsolved" : ""}">
-          <div class="hos-card-head">
-            <div class="hos-card-badges">
-              <span class="badge badge-neutral mono">${escapeHtml(e.era)}</span>
+        <li class="hos-rail-item${idx === 0 ? " is-active" : ""}${unsolved ? " is-unsolved" : ""}" data-hos-idx="${idx}" aria-current="${idx === 0 ? "step" : "false"}">
+          <span class="hos-rail-year">${escapeHtml(e.era)}</span>
+          <span class="hos-rail-axis" aria-hidden="true"><span class="hos-rail-node"></span></span>
+          <div class="hos-rail-body">
+            <h3 class="hos-rail-title">${escapeHtml(e.name)}</h3>
+            <div class="hos-rail-loc">${escapeHtml(locTxt)} ${onlineTag}</div>
+            <div class="hos-rail-meta">
               <span class="badge badge-elevated"><svg class="ui-icon" width="12" height="12" aria-hidden="true"><use href="${catSprite}"/></svg> ${escapeHtml(e.category)}</span>
+              ${renderPawnMeter(e.shameScore)}
             </div>
-            <span class="badge ${verdictCls}">${escapeHtml(e.verdictBadge)}</span>
           </div>
-          <div>
-            <h3>${escapeHtml(e.name)}</h3>
-            <div class="hos-card-event">${escapeHtml(e.countryOrEvent)}</div>
-          </div>
-          <p class="hos-card-story">${escapeHtml(e.story)}</p>
-          <div class="hos-meta-block"><strong>How they cheated</strong>${escapeHtml(e.howTheyCheated)}</div>
-          <div class="hos-meta-block"><strong>The verdict</strong>${escapeHtml(e.verdict)}</div>
-          <div class="hos-card-footer">
-            ${renderPawnMeter(e.shameScore)}
-            <div class="hos-sources">${sourcesHtml}</div>
-          </div>
-        </article>
+        </li>
       `;
     }).join("");
+
+    if (globe) {
+      globe.resize();
+      globe.focusEntry(items[0], 0, items.length, true);
+    }
+
+    if (typeof IntersectionObserver === "function") {
+      state.hosObserver = new IntersectionObserver((entries) => {
+        const visible = entries
+          .filter((en) => en.isIntersecting)
+          .sort((a, b) => Math.abs(a.boundingClientRect.top - window.innerHeight * 0.35) - Math.abs(b.boundingClientRect.top - window.innerHeight * 0.35));
+        if (visible.length) {
+          activateHosRailIndex(Number(visible[0].target.dataset.hosIdx), false);
+        }
+      }, { rootMargin: "-25% 0px -48% 0px", threshold: 0.05 });
+
+      rail.querySelectorAll(".hos-rail-item").forEach((li) => state.hosObserver.observe(li));
+    }
   }
 
   /* ================= VIEW 5: SHOWCASE GALLERY ================= */
