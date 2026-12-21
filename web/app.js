@@ -205,13 +205,43 @@
     }
 
     const sum = res.summary;
+    const fpOpps = new Set();
+    for (const r of sum.rows || []) {
+      if (r.closure_category === "fair_play") {
+        fpOpps.add(`${r.platform}|${String(r.opponent || "").toLowerCase()}`);
+      }
+    }
+    const fpOppCount = fpOpps.size;
+    const fpGames = sum.gamesVsFairPlay || 0;
+    const abuseGames = sum.gamesVsAbuse || 0;
+    const bWdl = sum.bannedWdl || { win: 0, draw: 0, loss: 0 };
+
+    const headlineEl = el("auditSummaryHeadline");
+    if (headlineEl) {
+      headlineEl.innerHTML = fpOppCount > 0
+        ? `FOUND <span class="signal-num">${fpOppCount}</span> FAIR-PLAY BANNED OPPONENT${fpOppCount === 1 ? "" : "S"}`
+        : `NO <span class="signal-num">FAIR-PLAY</span> BANS FOUND IN WINDOW`;
+    }
+    const badgeEl = el("auditFinishBadge");
+    if (badgeEl) {
+      badgeEl.textContent = res.isSample ? "SAMPLE REPORT" : "FINISHED";
+      badgeEl.className = res.isSample ? "badge badge-elevated mono" : "badge badge-low mono";
+    }
+    const metaEl = el("auditFinishMeta");
+    if (metaEl) {
+      metaEl.textContent = `${res.username} · ${sum.totalGamesScanned.toLocaleString("en-US")} games scanned`;
+    }
+
+    el("kpiFairPlayOpponents").textContent = String(fpOppCount);
+    el("kpiFairPlayGamesSub").textContent = `${fpGames} fair-play game${fpGames === 1 ? "" : "s"}`;
     el("kpiBannedGames").textContent = String(sum.gamesVsBanned);
-    el("kpiBannedSub").textContent = `${sum.uniqueBannedOpponents} unique opponent${sum.uniqueBannedOpponents === 1 ? "" : "s"} in ${sum.totalGamesScanned} games`;
-    el("kpiFairPlaySplit").innerHTML = `${sum.gamesVsFairPlay}<span class="sep">/</span><span class="muted-num">${sum.gamesVsAbuse}</span>`;
+    el("kpiBannedSub").textContent = `${sum.uniqueBannedOpponents} unique opponent${sum.uniqueBannedOpponents === 1 ? "" : "s"}`;
+    el("kpiOtherClosures").textContent = String(abuseGames);
+    el("kpiBannedWdl").textContent = `${bWdl.win}-${bWdl.draw}-${bWdl.loss}`;
     el("kpiRatingLost").textContent = sum.ratingPointsLost > 0 ? `-${sum.ratingPointsLost}` : "0";
     el("kpiNetDelta").textContent = `Net delta: ${sum.netRatingDelta > 0 ? "+" : ""}${sum.netRatingDelta}`;
-    el("kpiBannedScore").textContent = sum.bannedScorePct !== null ? `${sum.bannedScorePct.toFixed(1)}%` : "-";
-    el("kpiUsualScore").textContent = `Usual score: ${sum.usualScorePct.toFixed(1)}%`;
+    const bScoreTxt = sum.bannedScorePct !== null ? `${sum.bannedScorePct.toFixed(1)}%` : "-";
+    el("kpiUsualScore").textContent = `Score ${bScoreTxt} vs usual ${sum.usualScorePct.toFixed(1)}%`;
 
     el("auditSubjectLabel").textContent = `${res.platform === "chesscom" ? "Chess.com" : "Lichess"} handle ${res.username} (${res.cacheHits || 0} cached profile hits)${res.isSample ? " - precomputed sample dataset" : ""}`;
 
@@ -530,6 +560,42 @@
     });
   }
 
+  let finishLottieAnim = null;
+
+  function playFinishLottieOnce() {
+    const host = el("finishLottieHost");
+    if (!host) return;
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const pkg = window.FAIRPLAY_FINISH_LOTTIE;
+    if (finishLottieAnim) {
+      try { finishLottieAnim.destroy(); } catch (_err) { /* ignore */ }
+      finishLottieAnim = null;
+    }
+    if (reduced || !window.lottie || !pkg || !pkg.animation) {
+      host.innerHTML = `<svg class="finish-lottie-fallback" width="24" height="30" aria-hidden="true"><use href="#sprite-king"/></svg>`;
+      return;
+    }
+    host.innerHTML = "";
+    const meta = (pkg.manifest && pkg.manifest.animations && pkg.manifest.animations[0]) || {};
+    finishLottieAnim = window.lottie.loadAnimation({
+      container: host,
+      renderer: "svg",
+      loop: false,
+      autoplay: true,
+      animationData: pkg.animation
+    });
+    if (meta.direction === -1) {
+      finishLottieAnim.setDirection(-1);
+    }
+  }
+
+  function scrollToAuditSummary() {
+    const section = el("auditSummarySection");
+    if (!section) return;
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    section.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "start" });
+  }
+
   async function startLiveScan(evt) {
     evt.preventDefault();
     if (!validateUsernameInput(true)) return;
@@ -745,13 +811,15 @@
       saveRecentScan({ platform: raw.platform, username: raw.username, games: summary.totalGamesScanned, ts: Date.now() });
       el("progressFill").style.transform = "scaleX(1)";
       setScanStep("done");
-      el("progressLabel").textContent = "Scan complete";
+      el("progressLabel").textContent = "FINISHED";
       el("telemetryEta").textContent = "done";
       el("telemetryEta").className = "telemetry-item mono";
       el("progressLiveNote").className = "progress-live-state";
       el("progressLiveNote").textContent = "Complete - cached opponent profiles saved for future scans.";
       el("exportPartialBtn").disabled = summary.rows.length === 0;
       el("exportPartialBtn").textContent = summary.rows.length > 0 ? `Export partial CSV (${summary.rows.length})` : "Export partial CSV";
+      playFinishLottieOnce();
+      scrollToAuditSummary();
 
       const t = raw.timings || {};
       const parseMs = (t.parseMs || 0) + summaryMs;

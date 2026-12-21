@@ -327,28 +327,49 @@
           </div>
         </div>
 
-        <div class="kpi-grid">
-          <div class="kpi-card">
-            <div class="kpi-label">Games vs. Closed</div>
-            <div class="kpi-value" id="kpiBannedGames">0</div>
-            <div class="kpi-sub" id="kpiBannedSub">0 unique opponents</div>
+        <section class="audit-finish-summary" id="auditSummarySection" aria-label="Ban Audit executive summary">
+          <div class="audit-finish-header" id="auditFinishHeader">
+            <div class="finish-lottie-wrap" id="finishLottieHost" aria-hidden="true">
+              <svg class="finish-lottie-fallback" width="24" height="30"><use href="#sprite-king"/></svg>
+            </div>
+            <div class="audit-finish-copy">
+              <div class="audit-finish-kicker-row">
+                <span class="badge badge-low mono" id="auditFinishBadge">SUMMARY</span>
+                <span class="audit-finish-sub mono" id="auditFinishMeta"></span>
+              </div>
+              <h2 class="audit-finish-headline" id="auditSummaryHeadline">AUDIT COMPLETE</h2>
+              <p class="audit-finish-caveat">Later bans do not prove cheating in your specific game; platforms close accounts for cumulative or non-engine ToS violations.</p>
+            </div>
           </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Fair-Play vs. Other</div>
-            <div class="kpi-value danger" id="kpiFairPlaySplit">0 / 0</div>
-            <div class="kpi-sub">Fair-play bans / abuse or generic</div>
+
+          <div class="kpi-grid kpi-grid-5">
+            <div class="kpi-card">
+              <div class="kpi-label">Banned for Fair Play Violations</div>
+              <div class="kpi-value danger" id="kpiFairPlayOpponents">0</div>
+              <div class="kpi-sub" id="kpiFairPlayGamesSub">0 games</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Games vs Banned Players</div>
+              <div class="kpi-value" id="kpiBannedGames">0</div>
+              <div class="kpi-sub" id="kpiBannedSub">0 unique opponents</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Other Closures</div>
+              <div class="kpi-value" id="kpiOtherClosures">0</div>
+              <div class="kpi-sub">Abuse or generic ToS</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Your W-D-L vs Banned Players</div>
+              <div class="kpi-value accent" id="kpiBannedWdl">0-0-0</div>
+              <div class="kpi-sub" id="kpiUsualScore">Usual score: -</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Rating Points Lost to Banned Players</div>
+              <div class="kpi-value warn" id="kpiRatingLost">0</div>
+              <div class="kpi-sub" id="kpiNetDelta">Net delta: 0</div>
+            </div>
           </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Rating Points Lost</div>
-            <div class="kpi-value warn" id="kpiRatingLost">0</div>
-            <div class="kpi-sub" id="kpiNetDelta">Net delta: 0</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Score vs. Closed</div>
-            <div class="kpi-value accent" id="kpiBannedScore">-</div>
-            <div class="kpi-sub" id="kpiUsualScore">Usual score: -</div>
-          </div>
-        </div>
+        </section>
 
         <div class="panel">
           <div class="panel-header">
@@ -826,6 +847,8 @@
   <script src="fairplay_data.js"></script>
   <script src="world_data.js"></script>
   <script src="world_map.js"></script>
+  <script src="lottie_light.min.js"></script>
+  <script src="finish_animation.js"></script>
   <script src="chess_audit.js"></script>
   <script src="app.js"></script>
 </body>

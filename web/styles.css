@@ -674,19 +674,119 @@ a:hover {
   margin-top: 10px;
 }
 
+/* Ban Audit Executive Finish Summary & 5-Card KPI Strip */
+.audit-finish-summary {
+  scroll-margin-top: 84px;
+  margin-bottom: 20px;
+}
+
+.audit-finish-header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 20px;
+  margin-bottom: 14px;
+  background: var(--surface);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: var(--radius-md);
+}
+
+[data-theme="light"] .audit-finish-header {
+  border-color: rgba(20, 19, 17, 0.06);
+}
+
+.finish-lottie-wrap {
+  width: 84px;
+  height: 48px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  color: var(--signal);
+}
+
+.finish-lottie-wrap svg {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.audit-finish-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.audit-finish-kicker-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.audit-finish-sub {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.audit-finish-headline {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.85rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  line-height: 1.05;
+  text-transform: uppercase;
+  color: var(--text);
+}
+
+.audit-finish-headline .signal-num {
+  color: var(--signal);
+}
+
+.audit-finish-caveat {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
 /* KPI Strip */
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  gap: 12px;
   margin-bottom: 20px;
+}
+
+.kpi-grid-5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin-bottom: 0;
 }
 
 .kpi-card {
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid rgba(255, 255, 255, 0.05);
   border-radius: var(--radius-md);
-  padding: 16px 18px;
+  padding: 14px 16px;
+}
+
+[data-theme="light"] .kpi-card {
+  border-color: rgba(20, 19, 17, 0.06);
+}
+
+.kpi-grid-5 .kpi-label {
+  font-size: 0.69rem;
+  line-height: 1.3;
+  letter-spacing: 0.035em;
+  min-height: 2.6em;
+}
+
+.kpi-grid-5 .kpi-value {
+  font-size: 1.45rem;
 }
 
 .kpi-label {
