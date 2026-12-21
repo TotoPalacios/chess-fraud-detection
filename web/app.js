@@ -35,6 +35,9 @@
     hosObserver: null,
     hosVisibleItems: [],
     hosActiveIdx: -1,
+    hosLastActiveIdx: -1,
+    hosUserIntent: false,
+    hosScrollRaf: 0,
     hosManualScrollY: null,
     capabilities: { stockfish_available: false, mode: "zero_stockfish" }
   };
@@ -1595,6 +1598,7 @@
     if (idx < 0) {
       if (!immediate && state.hosActiveIdx === -1) return;
       state.hosActiveIdx = -1;
+      state.hosUserIntent = false;
       document.querySelectorAll("#hosRail .hos-rail-item").forEach((li) => {
         li.classList.remove("is-active");
         li.setAttribute("aria-current", "false");
@@ -1606,6 +1610,7 @@
     const clamped = Math.max(0, Math.min(items.length - 1, idx));
     if (!immediate && clamped === state.hosActiveIdx) return;
     state.hosActiveIdx = clamped;
+    state.hosLastActiveIdx = clamped;
     document.querySelectorAll("#hosRail .hos-rail-item").forEach((li) => {
       const isAct = Number(li.dataset.hosIdx) === clamped;
       li.classList.toggle("is-active", isAct);
@@ -1615,37 +1620,83 @@
     if (globe) globe.focusEntry(items[clamped], clamped, items.length, Boolean(immediate));
   }
 
+  function getHosStageMetrics() {
+    const split = el("hosSplitLayout");
+    if (!split) return null;
+    const splitTop = split.getBoundingClientRect().top;
+    const stageEl = el("hosGlobeStage");
+    const stageH = stageEl ? stageEl.getBoundingClientRect().height : Math.max(560, window.innerHeight - 96);
+    const initialStageBottom = splitTop + stageH;
+    const bottomMarginPx = 36;
+    const enterThreshold = window.innerHeight + bottomMarginPx;
+    const exitThreshold = enterThreshold + 96; // hysteresis prevents boundary flicker
+    return { initialStageBottom, enterThreshold, exitThreshold };
+  }
+
   function pickHosRailIndexFromViewport() {
     const nodes = Array.from(document.querySelectorAll("#hosRail .hos-rail-item"));
     if (!nodes.length) return -1;
-    // On first entry past the stage bottom, always launch into Case 1 if it is still visible
+    // On first entry past the stage bottom, always launch into Case 1 if still visible
     if (state.hosActiveIdx < 0) {
       const firstRect = nodes[0].getBoundingClientRect();
       if (firstRect.bottom > 80) return 0;
     }
     const targetY = Math.min(window.innerHeight * 0.24, 210);
-    let bestIdx = 0;
+    let bestIdx = -1;
     let bestDist = Infinity;
     for (const node of nodes) {
       const r = node.getBoundingClientRect();
-      if (r.bottom < 80 || r.top > window.innerHeight - 60) continue;
+      if (r.bottom < 40 || r.top > window.innerHeight + 20) continue;
       const dist = Math.abs(r.top - targetY);
       if (dist < bestDist) {
         bestDist = dist;
         bestIdx = Number(node.dataset.hosIdx);
       }
     }
-    return bestIdx;
+    // Never clear active case on a transient fast-scroll frame
+    if (bestIdx >= 0) return bestIdx;
+    if (state.hosLastActiveIdx >= 0 && state.hosLastActiveIdx < nodes.length) {
+      return state.hosLastActiveIdx;
+    }
+    return 0;
   }
-  function isHosAtStageBottom() {
-    const split = el("hosSplitLayout");
-    if (!split) return false;
-    const splitTop = split.getBoundingClientRect().top;
-    const stageEl = el("hosGlobeStage");
-    const stageH = stageEl ? stageEl.getBoundingClientRect().height : Math.max(560, window.innerHeight - 96);
-    const initialStageBottom = splitTop + stageH;
-    // Fire only when the bottom edge of the initial map stage reaches the viewport bottom (24px tolerance)
-    return initialStageBottom <= window.innerHeight + 24;
+
+  function syncHosFromScroll() {
+    state.hosScrollRaf = 0;
+    if (state.view !== "hallofshame" || !state.hosVisibleItems.length) return;
+    const m = getHosStageMetrics();
+    if (!m) return;
+
+    if (state.hosActiveIdx < 0) {
+      // Static Argentina landing: require explicit scroll/keyboard intent AND bottom edge + margin
+      if (!state.hosUserIntent) return;
+      if (m.initialStageBottom <= m.enterThreshold) {
+        state.hosManualScrollY = null;
+        activateHosRailIndex(pickHosRailIndexFromViewport(), false);
+      }
+      return;
+    }
+
+    // Active case state: only return to Argentina well above the landing threshold (hysteresis)
+    if (m.initialStageBottom > m.exitThreshold) {
+      if (state.hosManualScrollY !== null && Math.abs(window.scrollY - state.hosManualScrollY) <= 12) {
+        return;
+      }
+      state.hosManualScrollY = null;
+      activateHosRailIndex(-1, false);
+      return;
+    }
+
+    const nextIdx = pickHosRailIndexFromViewport();
+    if (nextIdx >= 0) {
+      state.hosManualScrollY = null;
+      activateHosRailIndex(nextIdx, false);
+    }
+  }
+
+  function scheduleHosScrollSync() {
+    if (state.hosScrollRaf) return;
+    state.hosScrollRaf = requestAnimationFrame(syncHosFromScroll);
   }
 
   function renderHallOfShame(activateFirst = false) {
@@ -1657,6 +1708,8 @@
     const items = filterAndSortHallOfShame(hos.entries, state.hosCategory, state.hosSearch, state.hosSort);
     state.hosVisibleItems = items;
     state.hosActiveIdx = activateFirst && items.length ? 0 : -1;
+    state.hosLastActiveIdx = state.hosActiveIdx;
+    state.hosUserIntent = Boolean(activateFirst && items.length);
     state.hosManualScrollY = activateFirst ? window.scrollY : null;
     el("hosMatchCount").textContent = `${items.length} case${items.length === 1 ? "" : "s"}`;
 
@@ -1706,6 +1759,7 @@
 
     rail.querySelectorAll(".hos-rail-item").forEach((li) => {
       li.addEventListener("click", () => {
+        state.hosUserIntent = true;
         state.hosManualScrollY = window.scrollY;
         activateHosRailIndex(Number(li.dataset.hosIdx), false);
       });
@@ -1718,19 +1772,6 @@
       } else {
         globe.focusEntry(null, -1, items.length, true);
       }
-    }
-
-    if (typeof IntersectionObserver === "function") {
-      state.hosObserver = new IntersectionObserver(() => {
-        if (!isHosAtStageBottom()) return;
-        const idx = pickHosRailIndexFromViewport();
-        if (idx >= 0) {
-          state.hosManualScrollY = null;
-          activateHosRailIndex(idx, false);
-        }
-      }, { rootMargin: "-25% 0px -48% 0px", threshold: 0.05 });
-
-      rail.querySelectorAll(".hos-rail-item").forEach((li) => state.hosObserver.observe(li));
     }
   }
 
@@ -2172,20 +2213,26 @@
       renderHallOfShame(false);
     });
 
+    window.addEventListener("wheel", (e) => {
+      if (state.view === "hallofshame" && e.deltaY > 0) {
+        state.hosUserIntent = true;
+        scheduleHosScrollSync();
+      }
+    }, { passive: true });
+
+    window.addEventListener("keydown", (e) => {
+      if (state.view !== "hallofshame") return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      if (["PageDown", "ArrowDown", "End", " "].includes(e.key)) {
+        state.hosUserIntent = true;
+        scheduleHosScrollSync();
+      }
+    });
+
     window.addEventListener("scroll", () => {
       if (state.view !== "hallofshame" || !state.hosVisibleItems.length) return;
-      if (isHosAtStageBottom()) {
-        state.hosManualScrollY = null;
-        if (state.hosActiveIdx < 0) {
-          activateHosRailIndex(0, false);
-        }
-      } else if (state.hosActiveIdx >= 0) {
-        if (state.hosManualScrollY !== null && Math.abs(window.scrollY - state.hosManualScrollY) <= 12) {
-          return;
-        }
-        state.hosManualScrollY = null;
-        activateHosRailIndex(-1, false);
-      }
+      scheduleHosScrollSync();
     }, { passive: true });
 
     refreshCacheStats();

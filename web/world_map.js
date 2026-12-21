@@ -160,6 +160,7 @@
     let animDuration = 900;
     let pulseTailMs = 360;
     let animFrame = 0;
+    let flightToken = 0;
     let prevAlpha = 0;
     let nextAlpha = 1;
     let travelArcProgress = 0;
@@ -551,7 +552,8 @@
       positionCallout(pinPt, pal);
     }
 
-    function stepAnimation(now) {
+    function stepAnimation(now, myToken) {
+      if (myToken !== flightToken) return;
       const elapsed = now - animStart;
       const t = clamp01(elapsed / animDuration);
       const flightT = clamp01(t / 0.86);
@@ -564,22 +566,22 @@
       camLat = ll[1];
       camZoom = startZoom + (targetZoom - startZoom) * eCam - zoomDipAmp * Math.sin(Math.PI * flightT);
 
-      // Phase 1 (0 -> 18%): departure fade out
-      prevAlpha = 1 - clamp01(t / 0.22);
+      // Phase 1 (0 -> 42%): smooth departure fade (keeps prior country visible during rapid passes)
+      prevAlpha = 1 - clamp01(t / 0.42);
 
       // Phase 2 (0 -> 78%): progressive travel arc
       travelArcProgress = easeInOutCubic(clamp01(t / 0.72));
       travelArcAlpha = t < 0.72 ? clamp01(t / 0.14) : 1 - clamp01((t - 0.72) / 0.28);
 
-      // Phase 3 (52% -> 88%): arrival country fade + pin drop + secondary arc
+      // Phase 3 (40% -> 88%): arrival country fade + pin drop + secondary arc
       if (activeEntry) {
-        nextAlpha = easeOutCubic(clamp01((t - 0.50) / 0.34));
-        secondaryArcProgress = easeOutCubic(clamp01((t - 0.58) / 0.32));
-        pinDropProgress = clamp01((t - 0.66) / 0.24);
+        nextAlpha = easeOutCubic(clamp01((t - 0.40) / 0.36));
+        secondaryArcProgress = easeOutCubic(clamp01((t - 0.56) / 0.32));
+        pinDropProgress = clamp01((t - 0.64) / 0.24);
 
-        // Phase 4 (70% -> 100%): leader line + callout reveal
-        leaderProgress = easeOutCubic(clamp01((t - 0.70) / 0.20));
-        calloutAlpha = easeOutCubic(clamp01((t - 0.74) / 0.26));
+        // Phase 4 (68% -> 100%): leader line + callout reveal
+        leaderProgress = easeOutCubic(clamp01((t - 0.68) / 0.20));
+        calloutAlpha = easeOutCubic(clamp01((t - 0.72) / 0.28));
 
         // Single pulse ring upon pin landing
         const pulseStart = animDuration * 0.84;
@@ -595,8 +597,9 @@
 
       draw();
 
+      if (myToken !== flightToken) return;
       if (t < 1 || pulseProgress < 1) {
-        animFrame = requestAnimationFrame(stepAnimation);
+        animFrame = requestAnimationFrame((ts) => stepAnimation(ts, myToken));
       } else {
         animFrame = 0;
         prevEntry = null;
@@ -638,6 +641,7 @@
     }
 
     function focusEntry(entry, idx, total, immediate) {
+      const myToken = ++flightToken;
       if (animFrame) {
         cancelAnimationFrame(animFrame);
         animFrame = 0;
@@ -711,7 +715,7 @@
       leaderProgress = 0;
       calloutAlpha = 0;
       animStart = performance.now();
-      animFrame = requestAnimationFrame(stepAnimation);
+      animFrame = requestAnimationFrame((ts) => stepAnimation(ts, myToken));
     }
 
     function resize() {
