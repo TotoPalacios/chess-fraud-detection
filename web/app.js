@@ -595,6 +595,7 @@
         preserveAspectRatio: "xMidYMid slice"
       }
     });
+    finishLottieAnim.setSpeed(0.45);
     if (meta.direction === -1) {
       finishLottieAnim.setDirection(-1);
     }
