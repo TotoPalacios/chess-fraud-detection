@@ -8,12 +8,16 @@ engine via chess_fairplay.engine.evaluate_target_player_game.
 from __future__ import annotations
 
 import argparse
+import collections
+import datetime as _dt
 import functools
 import io
 import json
 import os
 import re
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -51,6 +55,26 @@ from chess_fairplay.game_analysis import (
 WEB_DIR = BASE_DIR / "web"
 MAX_BODY_BYTES = 512 * 1024
 CHESSCOM_PATH_RE = re.compile(r"^/pub/player/[a-zA-Z0-9_-]{1,64}(?:/games/(?:archives|\d{4}/\d{2}))?$")
+_ARCHIVE_MONTH_RE = re.compile(r"/games/(\d{4})/(\d{2})$")
+_PROXY_CACHE_MAX = 5000
+_PROXY_CACHE: collections.OrderedDict[str, tuple[float, int, bytes]] = collections.OrderedDict()
+_PROXY_CACHE_LOCK = threading.Lock()
+
+
+def _proxy_cache_ttl(api_path: str, status: int) -> int:
+    """Return TTL in seconds for cacheable Chess.com PubAPI responses."""
+    if status not in (200, 404):
+        return 0
+    if api_path.endswith("/games/archives"):
+        return 300
+    m = _ARCHIVE_MONTH_RE.search(api_path)
+    if m:
+        now = _dt.datetime.now(_dt.timezone.utc)
+        yr, mo = int(m.group(1)), int(m.group(2))
+        if yr < now.year or (yr == now.year and mo < now.month):
+            return 7 * 86400  # Immutable completed month archive
+        return 300
+    return 86400  # Player profile / status
 
 
 def sanitize_user_agent(raw: str | None) -> str:
@@ -63,9 +87,21 @@ def sanitize_user_agent(raw: str | None) -> str:
 
 
 def fetch_chesscom_proxy(api_path: str, contact_header: str | None = None) -> tuple[int, bytes, dict[str, str]]:
-    """Forward an allowlisted Chess.com PubAPI GET with configurable User-Agent."""
+    """Forward an allowlisted Chess.com PubAPI GET with configurable User-Agent and TTL cache."""
     if not CHESSCOM_PATH_RE.match(api_path or ""):
         return HTTPStatus.BAD_REQUEST, json.dumps({"error": "Invalid Chess.com API path."}).encode("utf-8"), {}
+
+    cache_key = api_path.lower()
+    now = time.monotonic()
+    with _PROXY_CACHE_LOCK:
+        cached = _PROXY_CACHE.get(cache_key)
+        if cached is not None:
+            exp, cached_status, cached_body = cached
+            if exp > now:
+                _PROXY_CACHE.move_to_end(cache_key)
+                return cached_status, cached_body, {"X-Proxy-Cache": "HIT"}
+            del _PROXY_CACHE[cache_key]
+
     target_url = f"https://api.chess.com{api_path}"
     req = urllib.request.Request(
         target_url,
@@ -77,17 +113,34 @@ def fetch_chesscom_proxy(api_path: str, contact_header: str | None = None) -> tu
     )
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
-            extra = {}
+            status = int(resp.status)
+            body = resp.read()
+            extra = {"X-Proxy-Cache": "MISS"}
             ra = resp.headers.get("Retry-After")
             if ra:
                 extra["Retry-After"] = ra
-            return int(resp.status), resp.read(), extra
+            ttl = _proxy_cache_ttl(cache_key, status)
+            if ttl > 0:
+                with _PROXY_CACHE_LOCK:
+                    _PROXY_CACHE[cache_key] = (time.monotonic() + ttl, status, body)
+                    _PROXY_CACHE.move_to_end(cache_key)
+                    while len(_PROXY_CACHE) > _PROXY_CACHE_MAX:
+                        _PROXY_CACHE.popitem(last=False)
+            return status, body, extra
     except urllib.error.HTTPError as exc:
-        extra = {}
+        extra = {"X-Proxy-Cache": "MISS"}
         if exc.headers and exc.headers.get("Retry-After"):
             extra["Retry-After"] = exc.headers["Retry-After"]
         body = exc.read() or json.dumps({"error": f"Upstream HTTP {exc.code}"}).encode("utf-8")
-        return int(exc.code), body, extra
+        status = int(exc.code)
+        ttl = _proxy_cache_ttl(cache_key, status)
+        if ttl > 0:
+            with _PROXY_CACHE_LOCK:
+                _PROXY_CACHE[cache_key] = (time.monotonic() + ttl, status, body)
+                _PROXY_CACHE.move_to_end(cache_key)
+                while len(_PROXY_CACHE) > _PROXY_CACHE_MAX:
+                    _PROXY_CACHE.popitem(last=False)
+        return status, body, extra
     except urllib.error.URLError as exc:
         return HTTPStatus.BAD_GATEWAY, json.dumps({"error": f"Upstream error: {exc.reason}"}).encode("utf-8"), {}
 

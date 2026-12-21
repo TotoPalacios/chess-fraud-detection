@@ -6,8 +6,9 @@
   "use strict";
 
   const CACHE_KEY = "fairplay_audit_profile_cache_v1";
+  const ARCHIVE_CACHE_KEY = "fairplay_audit_archive_cache_v1";
   const TTL_OPEN_MS = 24 * 3600 * 1000;
-  const TTL_CLOSED_MS = 7 * 24 * 3600 * 1000;
+  const TTL_CLOSED_MS = 30 * 24 * 3600 * 1000;
   const CSV_FORMULA_PREFIXES = ["=", "+", "-", "@", "\t", "\r"];
 
   function sleep(ms, signal) {
@@ -64,9 +65,112 @@
   function clearCache() {
     try {
       localStorage.removeItem(CACHE_KEY);
+      localStorage.removeItem(ARCHIVE_CACHE_KEY);
     } catch (_err) {
       /* Ignore storage errors */
     }
+  }
+
+  function loadArchiveCache() {
+    try {
+      const raw = localStorage.getItem(ARCHIVE_CACHE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (_err) {
+      return {};
+    }
+  }
+
+  function saveArchiveCache(ac) {
+    try {
+      const keys = Object.keys(ac);
+      if (keys.length > 24) {
+        keys.sort((a, b) => (ac[a].ts || 0) - (ac[b].ts || 0));
+        keys.slice(0, keys.length - 18).forEach((k) => { delete ac[k]; });
+      }
+      localStorage.setItem(ARCHIVE_CACHE_KEY, JSON.stringify(ac));
+    } catch (_err) {
+      /* Ignore storage quota limits gracefully */
+    }
+  }
+
+  function isCompletedArchiveMonth(archiveUrl) {
+    const m = /\/(\d{4})\/(\d{2})$/.exec(archiveUrl || "");
+    if (!m) return false;
+    const now = new Date();
+    const y = parseInt(m[1], 10);
+    const mo = parseInt(m[2], 10);
+    return y < now.getUTCFullYear() || (y === now.getUTCFullYear() && mo < now.getUTCMonth() + 1);
+  }
+
+  async function runAdaptivePool(items, workerFn, opts) {
+    let effectiveMax = opts.maxConcurrency || 6;
+    const minConc = opts.minConcurrency || 1;
+    let targetConc = Math.min(effectiveMax, opts.initialConcurrency || effectiveMax);
+    let active = 0;
+    let nextIdx = 0;
+    let completed = 0;
+    let healthySinceLimit = 0;
+    let rateLimits = 0;
+    let peakConc = 0;
+    let cooldownUntil = 0;
+    let abortedErr = null;
+
+    return new Promise((resolve, reject) => {
+      if (!items.length) {
+        resolve({ rateLimits: 0, peakConc: 0 });
+        return;
+      }
+
+      const pump = () => {
+        if (abortedErr) return;
+        if (completed >= items.length) {
+          resolve({ rateLimits, peakConc });
+          return;
+        }
+        const now = Date.now();
+        if (cooldownUntil > now) {
+          setTimeout(pump, Math.min(cooldownUntil - now, 250));
+          return;
+        }
+        while (active < targetConc && nextIdx < items.length) {
+          const idx = nextIdx++;
+          active += 1;
+          if (active > peakConc) peakConc = active;
+          Promise.resolve(workerFn(items[idx], idx))
+            .then((res) => {
+              if (res && res.rateLimited) {
+                rateLimits += 1;
+                healthySinceLimit = 0;
+                targetConc = Math.max(minConc, targetConc - 1);
+                if (rateLimits >= 2) {
+                  effectiveMax = Math.max(minConc, targetConc);
+                }
+                cooldownUntil = Math.max(cooldownUntil, Date.now() + (res.cooldownMs || 800));
+              } else {
+                healthySinceLimit += 1;
+                if (targetConc < effectiveMax && healthySinceLimit >= 40) {
+                  targetConc += 1;
+                  healthySinceLimit = 0;
+                }
+              }
+            })
+            .catch((err) => {
+              if (err && err.name === "AbortError") {
+                abortedErr = err;
+                reject(err);
+              }
+            })
+            .finally(() => {
+              active -= 1;
+              completed += 1;
+              if (!abortedErr) pump();
+            });
+        }
+      };
+      pump();
+    });
   }
 
   function getCacheCount() {
@@ -230,14 +334,15 @@
     };
   }
 
-  async function fetchWithBackoff(url, options, signal, onStatus) {
-    let delayMs = 1500;
+  async function fetchWithBackoff(url, options, signal, onStatus, stats) {
+    let delayMs = 1200;
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const resp = await fetch(url, { ...options, signal });
       if (resp.status === 429) {
+        if (stats) stats.rateLimitHits = (stats.rateLimitHits || 0) + 1;
         const retryAfter = parseInt(resp.headers.get("Retry-After") || "0", 10);
         const waitMs = retryAfter > 0 ? Math.min(retryAfter * 1000, 30000) : delayMs;
-        if (onStatus) onStatus(`Rate limited (HTTP 429). Waiting ${Math.ceil(waitMs / 1000)}s...`);
+        if (onStatus) onStatus(`Rate limited (HTTP 429). Backing off ${Math.ceil(waitMs / 1000)}s...`);
         await sleep(waitMs, signal);
         delayMs = Math.min(delayMs * 2, 30000);
         continue;
@@ -272,6 +377,19 @@
   }
 
   async function scanChessCom(opts, controller) {
+    const tTotal0 = performance.now();
+    const timings = {
+      profileMs: 0,
+      archivesMs: 0,
+      parseMs: 0,
+      opponentsMs: 0,
+      totalMs: 0,
+      archiveCacheHits: 0,
+      opponentsFetched: 0,
+      rateLimitHits: 0,
+      concurrencyPeak: 1
+    };
+
     const user = opts.username.trim().toLowerCase();
     const cutoff = periodCutoffSec(opts.period);
     const allowedTc = new Set(opts.timeControls);
@@ -285,28 +403,21 @@
       : `https://api.chess.com${apiPath}`;
 
     const cache = loadCache();
+    const archiveCache = loadArchiveCache();
     let cacheHits = 0;
 
     opts.onProgress({ label: `Loading ${user} profile and archives...`, done: 0, total: 1 });
-    const profResp = await fetchWithBackoff(
-      ccUrl(`/pub/player/${encodeURIComponent(user)}`),
-      { headers: reqHeaders },
-      controller.signal,
-      opts.onStatus
-    );
+    const tProf0 = performance.now();
+    const [profResp, archResp] = await Promise.all([
+      fetchWithBackoff(ccUrl(`/pub/player/${encodeURIComponent(user)}`), { headers: reqHeaders }, controller.signal, opts.onStatus, timings),
+      fetchWithBackoff(ccUrl(`/pub/player/${encodeURIComponent(user)}/games/archives`), { headers: reqHeaders }, controller.signal, opts.onStatus, timings)
+    ]);
     if (profResp.status === 404) throw new Error(`Chess.com user "${user}" was not found.`);
-    const playerProfile = await profResp.json();
-
-    const archResp = await fetchWithBackoff(
-      ccUrl(`/pub/player/${encodeURIComponent(user)}/games/archives`),
-      { headers: reqHeaders },
-      controller.signal,
-      opts.onStatus
-    );
     if (archResp.status === 404) throw new Error(`No game archives found for "${user}".`);
-    const archData = await archResp.json();
-    let archives = Array.isArray(archData.archives) ? archData.archives.slice().reverse() : [];
+    const [playerProfile, archData] = await Promise.all([profResp.json(), archResp.json()]);
+    timings.profileMs = Math.round(performance.now() - tProf0);
 
+    let archives = Array.isArray(archData.archives) ? archData.archives.slice().reverse() : [];
     if (cutoff > 0) {
       archives = archives.filter((u) => {
         const m = /\/(\d{4})\/(\d{2})$/.exec(u);
@@ -316,28 +427,69 @@
       });
     }
 
+    // Parallel monthly archive fetch (concurrency 4) + immutable past-month cache
+    const tArch0 = performance.now();
+    const archiveResults = new Array(archives.length);
+    let archivesDone = 0;
+    await runAdaptivePool(
+      archives,
+      async (archUrl, idx) => {
+        await controller.waitIfPaused();
+        const cacheKey = `cc_arch:${archUrl}`;
+        const immutable = isCompletedArchiveMonth(archUrl);
+        if (immutable && archiveCache[cacheKey] && Array.isArray(archiveCache[cacheKey].games)) {
+          archiveResults[idx] = archiveCache[cacheKey].games;
+          timings.archiveCacheHits += 1;
+        } else {
+          const archivePath = archUrl.replace(/^https:\/\/api\.chess\.com/, "");
+          const resp = await fetchWithBackoff(ccUrl(archivePath), { headers: reqHeaders }, controller.signal, opts.onStatus, timings);
+          if (resp.ok) {
+            const data = await resp.json();
+            const rawList = Array.isArray(data.games) ? data.games : [];
+            // Strip bulky fields before storing immutable month summaries
+            const slim = rawList.map((g) => ({
+              uuid: g.uuid || "",
+              url: g.url || "",
+              end_time: g.end_time || 0,
+              time_class: g.time_class || "",
+              time_control: g.time_control || "",
+              rated: g.rated !== false,
+              white: g.white ? { username: g.white.username, rating: g.white.rating, result: g.white.result } : null,
+              black: g.black ? { username: g.black.username, rating: g.black.rating, result: g.black.result } : null,
+              pgn: g.pgn || ""
+            }));
+            archiveResults[idx] = slim;
+            if (immutable && slim.length <= 600) {
+              // Cache without PGN to stay far below localStorage quota
+              archiveCache[cacheKey] = {
+                ts: Date.now(),
+                games: slim.map((s) => ({ ...s, pgn: "" }))
+              };
+            }
+          } else {
+            archiveResults[idx] = [];
+          }
+        }
+        archivesDone += 1;
+        opts.onProgress({
+          label: `Loaded ${archivesDone} of ${archives.length} monthly archives...`,
+          done: archivesDone,
+          total: archives.length
+        });
+      },
+      { maxConcurrency: 4, initialConcurrency: 4, minConcurrency: 1 }
+    );
+    saveArchiveCache(archiveCache);
+    timings.archivesMs = Math.round(performance.now() - tArch0);
+
+    // Parse & deduplicate games
+    const tParse0 = performance.now();
     const scannedGames = [];
     const seenIds = new Set();
     const opponents = new Set();
 
-    for (let i = 0; i < archives.length; i += 1) {
-      await controller.waitIfPaused();
-      opts.onProgress({
-        label: `Scanning archive ${i + 1} of ${archives.length}...`,
-        done: i,
-        total: archives.length
-      });
-      const archivePath = archives[i].replace(/^https:\/\/api\.chess\.com/, "");
-      const resp = await fetchWithBackoff(
-        ccUrl(archivePath),
-        { headers: reqHeaders },
-        controller.signal,
-        opts.onStatus
-      );
-      if (!resp.ok) continue;
-      const data = await resp.json();
-      const games = Array.isArray(data.games) ? data.games : [];
-
+    for (const games of archiveResults) {
+      if (!Array.isArray(games)) continue;
       for (const g of games) {
         if (!g.end_time || (cutoff > 0 && g.end_time < cutoff)) continue;
         const speed = mapChessComSpeed(g);
@@ -381,7 +533,6 @@
           closure_reason: "active"
         });
       }
-      await sleep(80, controller.signal);
     }
 
     // Derive approximate rating_delta per speed across consecutive rated games
@@ -400,42 +551,78 @@
         }
       }
     }
+    timings.parseMs = Math.round(performance.now() - tParse0);
 
-    const oppList = Array.from(opponents);
-    for (let i = 0; i < oppList.length; i += 1) {
-      await controller.waitIfPaused();
-      const oppName = oppList[i];
+    // Split cached vs uncached opponents so cached ones cost 0ms
+    const tOpp0 = performance.now();
+    const uncachedOpps = [];
+    for (const oppName of opponents) {
       const cacheKey = `chesscom:${oppName}`;
-      let entry = getCachedProfile(cache, cacheKey);
-      if (entry) {
+      if (getCachedProfile(cache, cacheKey)) {
         cacheHits += 1;
       } else {
-        opts.onProgress({
-          label: `Checking opponent ${i + 1} of ${oppList.length} (${cacheHits} cached)...`,
-          done: i + 1,
-          total: oppList.length
-        });
+        uncachedOpps.push(oppName);
+      }
+    }
+
+    let checkedUncached = 0;
+    let lastSaveAt = Date.now();
+    let lastPartialEmitAt = 0;
+    const totalOpps = opponents.size;
+
+    const poolStats = await runAdaptivePool(
+      uncachedOpps,
+      async (oppName) => {
+        await controller.waitIfPaused();
+        const cacheKey = `chesscom:${oppName}`;
+        const prev429 = timings.rateLimitHits;
         try {
           const pResp = await fetchWithBackoff(
             ccUrl(`/pub/player/${encodeURIComponent(oppName)}`),
             { headers: reqHeaders },
             controller.signal,
-            opts.onStatus
+            opts.onStatus,
+            timings
           );
           if (pResp.ok) {
             const pJson = await pResp.json();
             const cls = classifyClosure("chesscom", pJson);
-            entry = { closure_category: cls.category, closure_reason: cls.reason, ts: Date.now() };
-            cache[cacheKey] = entry;
-            if (i % 15 === 0) saveCache(cache);
+            cache[cacheKey] = { closure_category: cls.category, closure_reason: cls.reason, ts: Date.now() };
+          } else if (pResp.status === 404) {
+            cache[cacheKey] = { closure_category: "open", closure_reason: "not_found", ts: Date.now() };
           }
+          timings.opponentsFetched += 1;
         } catch (err) {
           if (err.name === "AbortError") throw err;
         }
-        await sleep(60, controller.signal);
-      }
-    }
+        checkedUncached += 1;
+        const now = Date.now();
+        if (now - lastSaveAt > 3000) {
+          saveCache(cache);
+          lastSaveAt = now;
+        }
+        if (checkedUncached % 4 === 0 || checkedUncached === uncachedOpps.length) {
+          opts.onProgress({
+            label: `Checking opponents ${cacheHits + checkedUncached} / ${totalOpps} (${cacheHits} cached)...`,
+            done: cacheHits + checkedUncached,
+            total: totalOpps
+          });
+        }
+        if (opts.onPartialUpdate && now - lastPartialEmitAt > 900) {
+          lastPartialEmitAt = now;
+          for (const g of scannedGames) {
+            const e = cache[g.opponent_key];
+            if (e) { g.closure_category = e.closure_category; g.closure_reason = e.closure_reason; }
+          }
+          opts.onPartialUpdate(scannedGames, cacheHits);
+        }
+        return { rateLimited: timings.rateLimitHits > prev429, cooldownMs: 800 };
+      },
+      { maxConcurrency: 5, initialConcurrency: 4, minConcurrency: 2 }
+    );
     saveCache(cache);
+    timings.opponentsMs = Math.round(performance.now() - tOpp0);
+    timings.concurrencyPeak = Math.max(timings.concurrencyPeak, poolStats.peakConc);
 
     for (const g of scannedGames) {
       const entry = cache[g.opponent_key];
@@ -443,18 +630,35 @@
         g.closure_category = entry.closure_category;
         g.closure_reason = entry.closure_reason;
       }
+      // Drop PGN on non-banned games to minimize memory footprint
+      if (g.closure_category === "open") g.pgn = "";
     }
 
+    timings.totalMs = Math.round(performance.now() - tTotal0);
     return {
       username: playerProfile.username || user,
       platform: "chesscom",
       cacheHits,
+      opponentsChecked: opponents.size,
+      timings,
       games: scannedGames,
       behavioralSignals: computeBehavioralSignals(scannedGames, playerProfile.joined || null)
     };
   }
 
   async function scanLichess(opts, controller) {
+    const tTotal0 = performance.now();
+    const timings = {
+      profileMs: 0,
+      archivesMs: 0,
+      parseMs: 0,
+      opponentsMs: 0,
+      totalMs: 0,
+      opponentsFetched: 0,
+      rateLimitHits: 0,
+      concurrencyPeak: 1
+    };
+
     const user = opts.username.trim().toLowerCase();
     const cutoff = periodCutoffSec(opts.period);
     const allowedTc = new Set(opts.timeControls);
@@ -470,18 +674,15 @@
     const cache = loadCache();
     let cacheHits = 0;
 
-    opts.onProgress({ label: `Fetching Lichess profile for ${user}...`, done: 0, total: 1 });
-    const profResp = await fetchWithBackoff(
-      `https://lichess.org/api/user/${encodeURIComponent(user)}`,
-      { headers: { Accept: "application/json" } },
-      controller.signal,
-      opts.onStatus
-    );
-    if (profResp.status === 404) throw new Error(`Lichess user "${user}" was not found.`);
-    const playerProfile = await profResp.json();
+    const liHeaders = { Accept: "application/json" };
+    const ndHeaders = { Accept: "application/x-ndjson" };
+    if (opts.lichessToken) {
+      liHeaders.Authorization = `Bearer ${opts.lichessToken}`;
+      ndHeaders.Authorization = `Bearer ${opts.lichessToken}`;
+    }
 
     const params = new URLSearchParams({
-      max: "400",
+      max: "1000",
       clocks: "true",
       pgnInJson: "true",
       opening: "false"
@@ -489,15 +690,21 @@
     if (perfTypes) params.set("perfType", perfTypes);
     if (cutoff > 0) params.set("since", String(cutoff * 1000));
 
-    opts.onProgress({ label: `Streaming games for ${user}...`, done: 0, total: 400 });
-    const gamesResp = await fetchWithBackoff(
-      `https://lichess.org/api/games/user/${encodeURIComponent(user)}?${params.toString()}`,
-      { headers: { Accept: "application/x-ndjson" } },
-      controller.signal,
-      opts.onStatus
-    );
+    opts.onProgress({ label: `Fetching Lichess profile & streaming games for ${user}...`, done: 0, total: 1000 });
+    const tProf0 = performance.now();
+    const [profResp, gamesResp] = await Promise.all([
+      fetchWithBackoff(`https://lichess.org/api/user/${encodeURIComponent(user)}`, { headers: liHeaders }, controller.signal, opts.onStatus, timings),
+      fetchWithBackoff(`https://lichess.org/api/games/user/${encodeURIComponent(user)}?${params.toString()}`, { headers: ndHeaders }, controller.signal, opts.onStatus, timings)
+    ]);
+    if (profResp.status === 404) throw new Error(`Lichess user "${user}" was not found.`);
+    const playerProfile = await profResp.json();
+    timings.profileMs = Math.round(performance.now() - tProf0);
 
+    const tArch0 = performance.now();
     const text = await gamesResp.text();
+    timings.archivesMs = Math.round(performance.now() - tArch0);
+
+    const tParse0 = performance.now();
     const lines = text.split("\n").filter((l) => l.trim().length > 0);
     const scannedGames = [];
     const opponents = new Set();
@@ -549,13 +756,18 @@
         closure_reason: "active"
       });
     }
+    timings.parseMs = Math.round(performance.now() - tParse0);
 
+    const tOpp0 = performance.now();
     const toFetch = [];
     for (const oppId of opponents) {
       const key = `lichess:${oppId}`;
       if (getCachedProfile(cache, key)) cacheHits += 1;
       else toFetch.push(oppId);
     }
+
+    const batchHeaders = { "Content-Type": "text/plain", Accept: "application/json" };
+    if (opts.lichessToken) batchHeaders.Authorization = `Bearer ${opts.lichessToken}`;
 
     for (let i = 0; i < toFetch.length; i += 300) {
       await controller.waitIfPaused();
@@ -569,14 +781,16 @@
         "https://lichess.org/api/users",
         {
           method: "POST",
-          headers: { "Content-Type": "text/plain", Accept: "application/json" },
+          headers: batchHeaders,
           body: batch.join(",")
         },
         controller.signal,
-        opts.onStatus
+        opts.onStatus,
+        timings
       );
       if (resp.ok) {
         const profiles = await resp.json();
+        timings.opponentsFetched += batch.length;
         const foundIds = new Set();
         for (const p of profiles) {
           const pid = String(p.id || p.username || "").toLowerCase();
@@ -595,8 +809,9 @@
         }
         saveCache(cache);
       }
-      await sleep(120, controller.signal);
+      if (i + 300 < toFetch.length) await sleep(80, controller.signal);
     }
+    timings.opponentsMs = Math.round(performance.now() - tOpp0);
 
     for (const g of scannedGames) {
       const entry = cache[g.opponent_key];
@@ -604,12 +819,16 @@
         g.closure_category = entry.closure_category;
         g.closure_reason = entry.closure_reason;
       }
+      if (g.closure_category === "open") g.pgn = "";
     }
 
+    timings.totalMs = Math.round(performance.now() - tTotal0);
     return {
       username: playerProfile.username || user,
       platform: "lichess",
       cacheHits,
+      opponentsChecked: opponents.size,
+      timings,
       games: scannedGames,
       behavioralSignals: computeBehavioralSignals(
         scannedGames,

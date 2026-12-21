@@ -574,6 +574,19 @@
         },
         onStatus: (msg) => {
           el("auditStatus").textContent = msg;
+        },
+        onPartialUpdate: (partialGames, cacheHits) => {
+          const partialSummary = window.ChessAuditClient.summarizeAudit(partialGames, false);
+          state.auditResult = {
+            platform: state.platform,
+            username,
+            cacheHits,
+            isSample: false,
+            behavioralSignals: null,
+            summary: partialSummary
+          };
+          el("auditSkeleton").style.display = "none";
+          renderAuditResults();
         }
       };
 
@@ -582,7 +595,9 @@
         : await window.ChessAuditClient.scanLichess(opts, ctrl);
 
       setScanStep("summary");
+      const summaryStart = performance.now();
       const summary = window.ChessAuditClient.summarizeAudit(raw.games, false);
+      const summaryMs = Math.round(performance.now() - summaryStart);
       state.lastScannedHandle = raw.username;
       state.auditResult = {
         platform: raw.platform,
@@ -593,13 +608,39 @@
         summary
       };
       el("auditSkeleton").style.display = "none";
+      const renderStart = performance.now();
       renderAuditResults();
+      const renderMs = Math.round(performance.now() - renderStart);
       refreshCacheStats();
       saveRecentScan({ platform: raw.platform, username: raw.username, games: summary.totalGamesScanned, ts: Date.now() });
       el("progressFill").style.transform = "scaleX(1)";
       setScanStep("done");
       el("progressLabel").textContent = "Scan complete";
-      el("auditStatus").textContent = `Scanned ${summary.totalGamesScanned} games (${raw.cacheHits} cached opponent profiles).`;
+
+      const t = raw.timings || {};
+      const parseMs = (t.parseMs || 0) + summaryMs;
+      const totalMs = (t.totalMs || 0) + summaryMs + renderMs;
+      const timingsLog = {
+        platform: raw.platform,
+        username: raw.username,
+        games: summary.totalGamesScanned,
+        opponentsChecked: raw.opponentsChecked,
+        cacheHits: raw.cacheHits,
+        archiveCacheHits: t.archiveCacheHits || 0,
+        profileMs: t.profileMs || 0,
+        archivesMs: t.archivesMs || 0,
+        opponentsMs: t.opponentsMs || 0,
+        parseMs,
+        renderMs,
+        totalMs,
+        rateLimitHits: t.rateLimitHits || 0
+      };
+      console.info("[FairPlay Audit Timings]", timingsLog);
+      const fmtSec = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`);
+      el("auditStatus").textContent =
+        `Scanned ${summary.totalGamesScanned} games in ${fmtSec(totalMs)} ` +
+        `(archives ${fmtSec(timingsLog.archivesMs)}, opponents ${fmtSec(timingsLog.opponentsMs)}, ` +
+        `parse ${fmtSec(parseMs)}, render ${fmtSec(renderMs)}; ${raw.cacheHits} cached profiles).`;
     } catch (err) {
       el("auditSkeleton").style.display = "none";
       if (err.name === "AbortError") {
