@@ -695,26 +695,21 @@ a:hover {
   border-color: rgba(20, 19, 17, 0.06);
 }
 
-.finish-lottie-wrap {
-  width: 132px;
-  height: 98px;
+.finish-badge-mark {
+  width: 60px;
+  height: 60px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   background: var(--bg-subtle);
+  border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: var(--radius-sm);
-  overflow: hidden;
-  color: var(--signal);
-  cursor: pointer;
+  color: var(--text);
 }
 
-.finish-lottie-wrap svg {
-  width: 100%;
-  height: 100%;
-  display: block;
-  transform: scale(3.4) !important;
-  transform-origin: center center;
+[data-theme="light"] .finish-badge-mark {
+  border-color: rgba(20, 19, 17, 0.08);
 }
 
 .audit-finish-copy {

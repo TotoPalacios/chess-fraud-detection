@@ -266,7 +266,6 @@
     el("behavioralSignalsStrip").innerHTML = tags.join("") || '<span class="signal-tag">No extreme rating spikes or streak flags detected.</span>';
 
     renderAuditTableRows();
-    playFinishLottieOnce(false);
   }
 
   function filteredAuditRows() {
@@ -561,46 +560,6 @@
     });
   }
 
-  let finishLottieAnim = null;
-
-  function playFinishLottieOnce(forceRestart = false) {
-    const host = el("finishLottieHost");
-    if (!host) return;
-    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const pkg = window.FAIRPLAY_FINISH_LOTTIE;
-    if (reduced || !window.lottie || !pkg || !pkg.animation) {
-      if (finishLottieAnim) {
-        try { finishLottieAnim.destroy(); } catch (_err) { /* ignore */ }
-        finishLottieAnim = null;
-      }
-      host.innerHTML = `<svg class="finish-lottie-fallback" width="28" height="34" aria-hidden="true"><use href="#sprite-king"/></svg>`;
-      return;
-    }
-    if (finishLottieAnim && !forceRestart) {
-      return;
-    }
-    if (finishLottieAnim) {
-      try { finishLottieAnim.destroy(); } catch (_err) { /* ignore */ }
-      finishLottieAnim = null;
-    }
-    host.innerHTML = "";
-    const meta = (pkg.manifest && pkg.manifest.animations && pkg.manifest.animations[0]) || {};
-    finishLottieAnim = window.lottie.loadAnimation({
-      container: host,
-      renderer: "svg",
-      loop: true,
-      autoplay: true,
-      animationData: pkg.animation,
-      rendererSettings: {
-        preserveAspectRatio: "xMidYMid slice"
-      }
-    });
-    finishLottieAnim.setSpeed(0.45);
-    if (meta.direction === -1) {
-      finishLottieAnim.setDirection(-1);
-    }
-  }
-
   function scrollToAuditSummary() {
     const section = el("auditSummarySection");
     if (!section) return;
@@ -830,7 +789,6 @@
       el("progressLiveNote").textContent = "Complete - cached opponent profiles saved for future scans.";
       el("exportPartialBtn").disabled = summary.rows.length === 0;
       el("exportPartialBtn").textContent = summary.rows.length > 0 ? `Export partial CSV (${summary.rows.length})` : "Export partial CSV";
-      playFinishLottieOnce(true);
       scrollToAuditSummary();
 
       const t = raw.timings || {};
@@ -2104,7 +2062,6 @@
     el("pgnInput").addEventListener("input", (e) => updatePgnLivePreview(e.target.value));
     el("gameUrlInput").addEventListener("input", validateGameUrlInput);
 
-    el("finishLottieHost").addEventListener("click", () => playFinishLottieOnce(true));
     el("auditForm").addEventListener("submit", startLiveScan);
     el("loadSampleAuditBtn").addEventListener("click", () => loadRealSampleAudit(state.samplePlatform));
     el("emptySampleBtn").addEventListener("click", () => loadRealSampleAudit(state.samplePlatform));
