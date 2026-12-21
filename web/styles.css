@@ -1636,6 +1636,29 @@ tbody tr:hover {
   white-space: nowrap;
 }
 
+/* Subtle low-alpha hairlines on Ban Audit cards/panels */
+#view-audit .panel,
+#view-audit .kpi-card,
+#view-audit .table-wrap {
+  border-color: rgba(255, 255, 255, 0.05);
+}
+
+#view-audit .sample-banner {
+  border-color: rgba(255, 255, 255, 0.05);
+  border-left-color: var(--warn);
+}
+
+[data-theme="light"] #view-audit .panel,
+[data-theme="light"] #view-audit .kpi-card,
+[data-theme="light"] #view-audit .table-wrap {
+  border-color: rgba(20, 19, 17, 0.05);
+}
+
+[data-theme="light"] #view-audit .sample-banner {
+  border-color: rgba(20, 19, 17, 0.05);
+  border-left-color: var(--warn);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
