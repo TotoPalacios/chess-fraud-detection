@@ -3991,13 +3991,13 @@ body.is-cheatmeter-view .container {
   position: absolute;
   left: 0;
   right: 0;
-  border-top: 1px dashed rgba(255, 255, 255, 0.22);
+  border-top: 1px dashed rgba(255, 255, 255, 0.32);
   pointer-events: none;
   z-index: 2;
 }
 
 [data-theme="light"] .cm-avg-line {
-  border-top-color: rgba(18, 19, 21, 0.22);
+  border-top-color: rgba(18, 19, 21, 0.30);
 }
 
 .cm-avg-label {
@@ -4005,9 +4005,9 @@ body.is-cheatmeter-view .container {
   right: 0;
   top: -22px;
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   background: var(--bg);
-  padding: 0 4px;
+  padding: 0 5px;
 }
 
 .cm-glass-bars {
@@ -4041,35 +4041,35 @@ body.is-cheatmeter-view .container {
 
 .cm-gbar-val {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 12.5px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  color: var(--text-secondary);
-  margin-bottom: 8px;
-  transition: color 180ms ease;
-}
-
-.cm-gbar-col.is-active .cm-gbar-val {
   color: var(--text);
+  opacity: 0.84;
+  margin-bottom: 8px;
+  transition: color 180ms ease, opacity 180ms ease;
 }
 
+.cm-gbar-col.is-active .cm-gbar-val,
 .cm-gbar-col.is-surge .cm-gbar-val {
   color: var(--text);
+  opacity: 1;
 }
 
 .cm-gbar-fill {
   width: 100%;
   max-width: 72px;
   border-radius: 3px 3px 0 0;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.03) 100%);
-  border-top: 1px solid rgba(255, 255, 255, 0.28);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.21) 0%, rgba(255, 255, 255, 0.06) 100%);
+  border-top: 1.5px solid rgba(255, 255, 255, 0.42);
   transform-origin: bottom center;
   transform: scaleY(0);
   transition: transform 680ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease, filter 180ms ease;
 }
 
 [data-theme="light"] .cm-gbar-fill {
-  background: linear-gradient(180deg, rgba(18, 19, 21, 0.14) 0%, rgba(18, 19, 21, 0.04) 100%);
-  border-top-color: rgba(18, 19, 21, 0.34);
+  background: linear-gradient(180deg, rgba(18, 19, 21, 0.20) 0%, rgba(18, 19, 21, 0.06) 100%);
+  border-top-color: rgba(18, 19, 21, 0.44);
 }
 
 .cm-glass-chart-wrap.is-revealed .cm-gbar-fill {
@@ -4077,12 +4077,12 @@ body.is-cheatmeter-view .container {
 }
 
 .cm-gbar-col.is-surge .cm-gbar-fill {
-  background: linear-gradient(180deg, rgba(220, 38, 38, 0.36) 0%, rgba(127, 29, 29, 0.10) 100%);
-  border-top: 1px solid var(--signal-rim);
+  background: linear-gradient(180deg, rgba(220, 38, 38, 0.46) 0%, rgba(127, 29, 29, 0.16) 100%);
+  border-top: 1.5px solid var(--signal-rim);
 }
 
 [data-theme="light"] .cm-gbar-col.is-surge .cm-gbar-fill {
-  background: linear-gradient(180deg, rgba(185, 28, 28, 0.28) 0%, rgba(185, 28, 28, 0.07) 100%);
+  background: linear-gradient(180deg, rgba(185, 28, 28, 0.36) 0%, rgba(185, 28, 28, 0.10) 100%);
   border-top-color: var(--signal);
 }
 
@@ -4102,7 +4102,7 @@ body.is-cheatmeter-view .container {
   text-align: center;
   font-family: var(--font-sans);
   font-size: 12px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 
 .cm-gbar-month.is-active {
@@ -4191,8 +4191,8 @@ body.is-cheatmeter-view .container {
 }
 
 .cm-tc-ed-track {
-  height: 3px;
-  background: rgba(255, 255, 255, 0.08);
+  height: 4px;
+  background: rgba(255, 255, 255, 0.12);
   border-radius: 999px;
   overflow: hidden;
 }
