@@ -170,6 +170,7 @@
 
     if (target === "cheatmeter") {
       setupCheatMeterScrollReveals();
+      requestAnimationFrame(() => pawnScrub.syncOnViewEnter());
     }
     if (target === "hallofshame" && state.hosGlobe) {
       requestAnimationFrame(() => {
@@ -1412,28 +1413,99 @@
     `;
   }
 
+  const pawnScrub = {
+    entries: [],
+    rafId: 0,
+    bound: false,
+    reducedMotion() {
+      return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    },
+    getTarget(elNode) {
+      if (this.reducedMotion()) return 1;
+      if (state.view !== "cheatmeter" || !elNode) return 0;
+      const rect = elNode.getBoundingClientRect();
+      if (rect.height < 10) return 0;
+      // Hold at 0 until the full card/graph is completely inside the viewport (or centered on tall screens)
+      const fullCardInViewTop = window.innerHeight - rect.height - 24;
+      const startY = Math.min(window.innerHeight * 0.50, fullCardInViewTop);
+      const travel = Math.max(240, Math.min(360, window.innerHeight * 0.34));
+      const endY = startY - travel;
+      const raw = (startY - rect.top) / Math.max(1, startY - endY);
+      return Math.max(0, Math.min(1, raw));
+    },
+    tick() {
+      this.rafId = 0;
+      const reduced = this.reducedMotion();
+      let needsMore = false;
+      for (const item of this.entries) {
+        const target = reduced ? 1 : this.getTarget(item.el);
+        if (reduced) {
+          item.current = 1;
+          item.render(1);
+          continue;
+        }
+        item.current += (target - item.current) * 0.12;
+        if (Math.abs(target - item.current) < 0.0015) {
+          item.current = target;
+          item.render(item.current);
+        } else {
+          item.render(item.current);
+          needsMore = true;
+        }
+      }
+      if (needsMore) {
+        this.rafId = requestAnimationFrame(() => this.tick());
+      }
+    },
+    schedule() {
+      if (!this.rafId) {
+        this.rafId = requestAnimationFrame(() => this.tick());
+      }
+    },
+    syncOnViewEnter() {
+      const reduced = this.reducedMotion();
+      for (const item of this.entries) {
+        if (item.onResize) item.onResize();
+        item.current = reduced ? 1 : this.getTarget(item.el);
+        item.render(item.current);
+      }
+    },
+    register(entry) {
+      this.entries = this.entries.filter((e) => e.id !== entry.id);
+      this.entries.push(entry);
+      if (!this.bound) {
+        this.bound = true;
+        window.addEventListener("scroll", () => {
+          if (state.view === "cheatmeter") this.schedule();
+        }, { passive: true });
+        window.addEventListener("resize", () => {
+          for (const item of this.entries) {
+            if (item.onResize) item.onResize();
+          }
+          if (state.view === "cheatmeter") this.schedule();
+        }, { passive: true });
+      }
+    }
+  };
+
   function initSculptedPawnMatrix(cb) {
+    const section = el("cmRow01");
     const pawnMatrix = el("cmPawnMatrix");
     const matrixStage = el("cmPawnStage");
     const calloutDot = el("cmPawnCalloutDot");
     const calloutPath = el("cmPawnCalloutPath");
     const calloutText = el("cmPawnCalloutText");
-    const replayBtn = el("cmPawnReplayBtn");
     const pawnTooltip = el("pawnTooltip");
-    if (!pawnMatrix || !matrixStage || !replayBtn) return;
+    if (!section || !pawnMatrix || !matrixStage) return;
 
     const TOTAL = cb.ratioDenominator || 38;
-    const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reducedMotion = pawnScrub.reducedMotion();
     const svgNS = "http://www.w3.org/2000/svg";
     const anomalyIndex = 23;
-    let currentProgress = reducedMotion ? 1 : 0;
     let calloutLength = 0;
-    let animRaf = 0;
-    let hasPlayed = reducedMotion;
 
     const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
     const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
-    const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
     const pawnNodes = [];
     for (let i = 0; i < TOTAL; i++) {
@@ -1604,73 +1676,43 @@
       if (calloutText) calloutText.setAttribute("opacity", calloutT.toFixed(3));
     }
 
-    function playSweep() {
-      if (animRaf) cancelAnimationFrame(animRaf);
-      if (reducedMotion) {
-        currentProgress = 1;
-        renderState(1);
-        return;
-      }
-      hasPlayed = true;
-      const startAt = performance.now();
-      const duration = 2200;
-      const step = (now) => {
-        const rawT = clamp((now - startAt) / duration, 0, 1);
-        currentProgress = easeInOutCubic(rawT);
-        renderState(currentProgress);
-        if (rawT < 1) animRaf = requestAnimationFrame(step);
-        else animRaf = 0;
-      };
-      animRaf = requestAnimationFrame(step);
-    }
-
-    replayBtn.addEventListener("click", playSweep);
-
-    window.addEventListener("resize", () => {
-      updateCalloutGeometry();
-      renderState(currentProgress);
-    }, { passive: true });
-
     assignLayoutMetadata();
     mountModeDOM();
 
+    const controller = {
+      id: "fair-play",
+      el: section,
+      current: reducedMotion ? 1 : 0,
+      render: renderState,
+      onResize: () => {
+        updateCalloutGeometry();
+        renderState(controller.current);
+      }
+    };
+    pawnScrub.register(controller);
+
     requestAnimationFrame(() => {
       updateCalloutGeometry();
-      renderState(reducedMotion ? 1 : 0);
+      renderState(controller.current);
     });
-
-    if (!reducedMotion && typeof IntersectionObserver === "function") {
-      const obs = new IntersectionObserver((entries) => {
-        if (entries.some((en) => en.isIntersecting) && !hasPlayed) {
-          updateCalloutGeometry();
-          playSweep();
-          obs.disconnect();
-        }
-      }, { threshold: 0.2 });
-      obs.observe(el("cmRow01") || pawnMatrix);
-    }
   }
 
   function initSculptedPawnMatrix39(cb) {
     const section = el("cmRow39");
     const pawnMatrix = el("cmPawnMatrix39");
-    const btnScroll = el("cm39BtnScroll");
-    const btnWave = el("cm39BtnWave");
-    const switchThumb = el("cm39Thumb");
     const infoBtn = el("cm39InfoBtn");
     const infoPopover = el("cm39InfoPopover");
     const pawnTooltip = el("pawnTooltip");
-    if (!section || !pawnMatrix || !btnScroll || !btnWave || !switchThumb) return;
+    if (!section || !pawnMatrix) return;
 
     const TOTAL = cb.otherClosureDenominator || 39;
     const COLS = 13;
     const ROWS = 3;
     const ANOMALY_INDEX = 18;
-    const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reducedMotion = pawnScrub.reducedMotion();
     const svgNS = "http://www.w3.org/2000/svg";
     const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
     const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
-    const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
     const pawnNodes = [];
     for (let i = 0; i < TOTAL; i++) {
@@ -1788,27 +1830,6 @@
       });
     }
 
-    let isWaveMode = false;
-    let isReplaying = false;
-    let replayStart = 0;
-    let currentProgress = reducedMotion ? 1 : 0;
-    let rafId = 0;
-    const REPLAY_DURATION = 2200;
-
-    function updateThumb() {
-      const activeBtn = isWaveMode ? btnWave : btnScroll;
-      switchThumb.style.width = `${activeBtn.offsetWidth}px`;
-      switchThumb.style.transform = `translateX(${activeBtn.offsetLeft - 3}px)`;
-    }
-
-    function getCompactScrollProgress() {
-      // Completes smoothly across ~34vh of scroll travel as the block enters viewport
-      const rect = section.getBoundingClientRect();
-      const startY = window.innerHeight * 0.90;
-      const endY = window.innerHeight * 0.34;
-      return clamp((startY - rect.top) / Math.max(1, startY - endY), 0, 1);
-    }
-
     function renderState(p) {
       const anomT = easeOutCubic(clamp((p - 0.56) / 0.32, 0, 1));
       for (let i = 0; i < pawnNodes.length; i++) {
@@ -1839,88 +1860,17 @@
       }
     }
 
-    function tick(now) {
-      if (reducedMotion) {
-        renderState(1);
-        rafId = 0;
-        return;
-      }
-      if (isReplaying) {
-        if (!replayStart) replayStart = now;
-        const rawT = clamp((now - replayStart) / REPLAY_DURATION, 0, 1);
-        currentProgress = easeInOutCubic(rawT);
-        renderState(currentProgress);
-        if (rawT < 1) {
-          rafId = requestAnimationFrame(tick);
-        } else {
-          isReplaying = false;
-          replayStart = 0;
-          rafId = 0;
-        }
-        return;
-      }
-      const target = getCompactScrollProgress();
-      currentProgress += (target - currentProgress) * 0.12;
-      if (Math.abs(target - currentProgress) < 0.002) {
-        currentProgress = target;
-        renderState(currentProgress);
-        rafId = 0;
-        return;
-      }
-      renderState(currentProgress);
-      rafId = requestAnimationFrame(tick);
-    }
-
-    function scheduleTick() {
-      if (!rafId && !reducedMotion) rafId = requestAnimationFrame(tick);
-    }
-
-    btnScroll.addEventListener("click", () => {
-      isWaveMode = false;
-      isReplaying = false;
-      btnScroll.setAttribute("aria-pressed", "true");
-      btnWave.setAttribute("aria-pressed", "false");
-      updateThumb();
-      scheduleTick();
-    });
-
-    btnWave.addEventListener("click", () => {
-      isWaveMode = true;
-      btnScroll.setAttribute("aria-pressed", "false");
-      btnWave.setAttribute("aria-pressed", "true");
-      updateThumb();
-      if (reducedMotion) {
-        renderState(1);
-        return;
-      }
-      isReplaying = true;
-      replayStart = 0;
-      currentProgress = 0;
-      scheduleTick();
-    });
-
-    window.addEventListener("scroll", () => {
-      if (state.view !== "cheatmeter") return;
-      if (isReplaying && Math.abs(getCompactScrollProgress() - currentProgress) > 0.18) {
-        isReplaying = false;
-        replayStart = 0;
-        isWaveMode = false;
-        btnScroll.setAttribute("aria-pressed", "true");
-        btnWave.setAttribute("aria-pressed", "false");
-        updateThumb();
-      }
-      scheduleTick();
-    }, { passive: true });
-
-    window.addEventListener("resize", () => {
-      updateThumb();
-      renderState(currentProgress);
-    }, { passive: true });
+    const controller = {
+      id: "other-closures",
+      el: section,
+      current: reducedMotion ? 1 : 0,
+      render: renderState,
+      onResize: () => renderState(controller.current)
+    };
+    pawnScrub.register(controller);
 
     requestAnimationFrame(() => {
-      updateThumb();
-      currentProgress = reducedMotion ? 1 : getCompactScrollProgress();
-      renderState(currentProgress);
+      renderState(controller.current);
     });
   }
 
@@ -1945,7 +1895,7 @@
     const pct = Math.max(0, Math.min(100, Number(cb.playersFacedBannedPct) || 0));
     const offset = circ - (pct / 100) * circ;
     el("cmBandSplit").innerHTML = `
-      <div class="cm-row-01" id="cmRow01">
+      <div class="cm-row-01" id="cmRow01" data-pawn-scrub="fair-play">
         <div class="cm-row-01-head">
           <div class="cm-row-01-title-group">
             <div class="cm-eyebrow mono">01 &middot; FAIR PLAY VIOLATIONS &middot; FOR THE AVERAGE PLAYER</div>
@@ -1953,9 +1903,6 @@
               <div class="cm-serif-ratio"><span class="cm-ratio-one">1</span> in ${denomFp}</div>
               <p class="cm-stat-caption">opponents was later banned for fair play violations</p>
             </div>
-          </div>
-          <div class="cm-row-01-controls">
-            <button type="button" class="cm-glass-btn btn-magnetic" id="cmPawnReplayBtn">Replay</button>
           </div>
         </div>
 
@@ -1997,7 +1944,7 @@
         <div class="cm-stat-meta">${escapeHtml(cb.label)} &middot; Updated ${escapeHtml(cb.updated)}</div>
       </div>
 
-      <div class="cm-row-39" id="cmRow39">
+      <div class="cm-row-39" id="cmRow39" data-pawn-scrub="other-closures">
         <div class="cm-row-01-head">
           <div class="cm-row-01-title-group">
             <div class="cm-eyebrow-row">
@@ -2012,13 +1959,6 @@
             <div class="cm-row-01-line">
               <div class="cm-serif-ratio"><span class="cm-ratio-one">1</span> in ${denomOther}</div>
               <p class="cm-stat-caption">opponents had their account closed for another reason</p>
-            </div>
-          </div>
-          <div class="cm-row-01-controls">
-            <div class="cm-layout-switch" role="group" aria-label="Animation playback mode">
-              <div class="cm-switch-thumb" id="cm39Thumb" aria-hidden="true"></div>
-              <button type="button" class="cm-switch-btn" id="cm39BtnScroll" aria-pressed="true">Scroll Scrub</button>
-              <button type="button" class="cm-switch-btn" id="cm39BtnWave" aria-pressed="false">Wave Replay</button>
             </div>
           </div>
         </div>
