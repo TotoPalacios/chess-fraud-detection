@@ -1932,55 +1932,57 @@
         </div>
       </div>
 
-      <div class="cm-exposure-strip">
-        <div>
-          <div class="cm-eyebrow mono">EXPOSURE RATE</div>
-          <div class="cm-ring-block" style="margin-top:10px;">
-            <svg class="cm-ring-svg" viewBox="0 0 114 114" role="img" aria-label="${pct}% of players faced at least one opponent later banned for fair play violations">
-              <circle class="cm-ring-track" cx="57" cy="57" r="${r}"/>
-              <circle id="cmDonutArc" class="cm-ring-arc" cx="57" cy="57" r="${r}"
-                stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
-                data-circ="${circ.toFixed(1)}" data-target-offset="${offset.toFixed(1)}"
-                transform="rotate(-90 57 57)"/>
-            </svg>
-            <div class="cm-ring-copy">
-              <div class="cm-serif-pct">${pct}%</div>
-              <p class="cm-ring-desc">of players faced at least one opponent later banned for fair play violations</p>
-              <div class="cm-stat-meta">${cb.players.toLocaleString("en-US")} checked player histories</div>
-            </div>
-          </div>
-        </div>
-        <div class="cm-stat-meta">${escapeHtml(cb.label)} &middot; Updated ${escapeHtml(cb.updated)}</div>
-      </div>
-
-      <div class="cm-row-39" id="cmRow39" data-pawn-scrub="other-closures">
-        <div class="cm-row-01-head">
-          <div class="cm-row-01-title-group">
-            <div class="cm-eyebrow-row">
-              <span class="cm-eyebrow mono">02 &middot; NON-FAIR-PLAY CLOSURES &middot; OTHER REASONS</span>
-              <div class="cm-info-wrap">
-                <button type="button" class="cm-info-btn" id="cm39InfoBtn" aria-label="About non-fair-play closures" aria-expanded="false" aria-controls="cm39InfoPopover">i</button>
-                <div class="cm-info-popover" id="cm39InfoPopover" role="dialog" aria-label="Methodology note">
-                  <strong>Non-Fair-Play Closures</strong> cover accounts closed for reasons separate from cheating or fair play bans, such as self-closure, Terms of Service violations, or abuse.
+      <div class="cm-pair-39-grid">
+        <div class="cm-row-39 cm-pair-39-left" id="cmRow39" data-pawn-scrub="other-closures">
+          <div class="cm-row-01-head">
+            <div class="cm-row-01-title-group">
+              <div class="cm-eyebrow-row">
+                <span class="cm-eyebrow mono">02 &middot; NON-FAIR-PLAY CLOSURES &middot; OTHER REASONS</span>
+                <div class="cm-info-wrap">
+                  <button type="button" class="cm-info-btn" id="cm39InfoBtn" aria-label="About non-fair-play closures" aria-expanded="false" aria-controls="cm39InfoPopover">i</button>
+                  <div class="cm-info-popover" id="cm39InfoPopover" role="dialog" aria-label="Methodology note">
+                    <strong>Non-Fair-Play Closures</strong> cover accounts closed for reasons separate from cheating or fair play bans, such as self-closure, Terms of Service violations, or abuse.
+                  </div>
                 </div>
               </div>
+              <div class="cm-row-01-line">
+                <div class="cm-serif-ratio cm-ratio-compact"><span class="cm-ratio-one">1</span> in ${denomOther}</div>
+                <p class="cm-stat-caption">opponents had their account closed for another reason</p>
+              </div>
             </div>
-            <div class="cm-row-01-line">
-              <div class="cm-serif-ratio"><span class="cm-ratio-one">1</span> in ${denomOther}</div>
-              <p class="cm-stat-caption">opponents had their account closed for another reason</p>
+          </div>
+
+          <div class="cm-matrix-viewport cm-matrix-viewport-compact">
+            <div class="cm-matrix-stage">
+              <div class="cm-pawn-matrix-39" id="cmPawnMatrix39" role="list" aria-label="${denomOther} sculpted chess pawns arranged in 3 rows of 13, 1 highlighted in amber gold"></div>
             </div>
+          </div>
+
+          <div class="cm-row-01-meta">
+            <span>${cb.checks.toLocaleString("en-US")} checks &middot; ${escapeHtml(cb.gamesLabel)} games &middot; ${escapeHtml(cb.opponentsLabel)} opponents</span>
+            <span>Non-fair-play account closures</span>
           </div>
         </div>
 
-        <div class="cm-matrix-viewport" style="padding-bottom:16px;">
-          <div class="cm-matrix-stage">
-            <div class="cm-pawn-matrix-39" id="cmPawnMatrix39" role="list" aria-label="${denomOther} sculpted chess pawns arranged in 3 rows of 13, 1 highlighted in amber gold"></div>
+        <div class="cm-exposure-strip cm-pair-39-right">
+          <div>
+            <div class="cm-eyebrow mono">EXPOSURE RATE</div>
+            <div class="cm-ring-block" style="margin-top:18px;">
+              <svg class="cm-ring-svg" viewBox="0 0 114 114" role="img" aria-label="${pct}% of players faced at least one opponent later banned for fair play violations">
+                <circle class="cm-ring-track" cx="57" cy="57" r="${r}"/>
+                <circle id="cmDonutArc" class="cm-ring-arc" cx="57" cy="57" r="${r}"
+                  stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
+                  data-circ="${circ.toFixed(1)}" data-target-offset="${offset.toFixed(1)}"
+                  transform="rotate(-90 57 57)"/>
+              </svg>
+              <div class="cm-ring-copy">
+                <div class="cm-serif-pct">${pct}%</div>
+                <p class="cm-ring-desc">of players faced at least one opponent later banned for fair play violations</p>
+                <div class="cm-stat-meta">${cb.players.toLocaleString("en-US")} checked player histories</div>
+              </div>
+            </div>
           </div>
-        </div>
-
-        <div class="cm-row-01-meta">
-          <span>${cb.checks.toLocaleString("en-US")} checks &middot; ${escapeHtml(cb.gamesLabel)} games &middot; ${escapeHtml(cb.opponentsLabel)} opponents</span>
-          <span>Non-fair-play account closures</span>
+          <div class="cm-stat-meta">${escapeHtml(cb.label)} &middot; Updated ${escapeHtml(cb.updated)}</div>
         </div>
       </div>
     `;

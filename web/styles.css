@@ -3322,6 +3322,52 @@ body.is-cheatmeter-view .container {
 }
 
 /* Compact 1-in-39 Amber Gold Section (3 equal rows of 13) */
+/* Paired 1-in-39 Non-Fair-Play Closures (left) + 95% Exposure Rate (right) */
+.cm-pair-39-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 62%) minmax(0, 38%);
+  border-top: 1px solid var(--border);
+  align-items: stretch;
+}
+
+.cm-pair-39-left {
+  border-top: 0;
+  padding-right: clamp(24px, 3vw, 48px);
+}
+
+.cm-pair-39-right {
+  border-top: 0;
+  border-left: 1px solid var(--border);
+  padding-left: clamp(24px, 3vw, 48px);
+  padding-block: clamp(36px, 5vh, 60px);
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.cm-serif-ratio.cm-ratio-compact {
+  font-size: clamp(42px, 3.8vw, 60px);
+}
+
+.cm-pair-39-left .cm-stat-caption {
+  font-size: clamp(0.92rem, 1.05vw, 1.08rem);
+}
+
+.cm-matrix-viewport-compact {
+  margin: 22px 0 18px;
+  padding-bottom: 8px;
+}
+
+.cm-pair-39-left .cm-pawn-matrix-39 {
+  grid-template-columns: repeat(13, minmax(26px, 1fr));
+  column-gap: clamp(3px, 0.45vw, 8px);
+  row-gap: clamp(8px, 1.1vw, 14px);
+}
+
+.cm-pair-39-left .cm-pawn-matrix-39 .cm-pawn-svg {
+  max-width: 54px;
+}
+
 .cm-row-39 {
   padding-block: clamp(36px, 5vh, 60px);
   border-top: 1px solid var(--border);
