@@ -114,22 +114,7 @@
     document.startViewTransition(() => applyTheme(next));
   }
 
-  let heroBoardCtrl = null;
   let cmRevealObserver = null;
-
-  function ensureHeroBoard() {
-    if (heroBoardCtrl || !window.FairPlayHeroBoard) return heroBoardCtrl;
-    const container = el("cmBoardStage");
-    const canvas = el("cmBoardCanvas");
-    if (!container || !canvas) return null;
-    heroBoardCtrl = window.FairPlayHeroBoard.create({
-      container,
-      canvas,
-      leaderSvg: el("cmBoardLeaderSvg"),
-      calloutLabel: el("cmBoardCalloutLabel")
-    });
-    return heroBoardCtrl;
-  }
 
   function updateNavPillSlider(immediate) {
     const track = el("navTabsTrack");
@@ -182,9 +167,6 @@
       panel.classList.toggle("active", panel.id === `view-${target}`);
     });
     requestAnimationFrame(() => updateNavPillSlider(false));
-
-    const board = target === "cheatmeter" ? ensureHeroBoard() : heroBoardCtrl;
-    if (board) board.setActive(target === "cheatmeter");
 
     if (target === "cheatmeter") {
       setupCheatMeterScrollReveals();
@@ -1443,10 +1425,6 @@
     if (microEl) {
       const scaled = ((32 / denomFp)).toFixed(2);
       microEl.textContent = `*Visual rounding of 1 in ${denomFp} fair play bans (${cb.avgPct}%, ~${scaled} in 32). Full breakdown below.`;
-    }
-    const calloutEl = el("cmBoardCalloutLabel");
-    if (calloutEl) {
-      calloutEl.textContent = `1 IN ${denomFp} \u00B7 FAIR PLAY BAN`;
     }
 
     // Band A: 60% / 40% Split Fair Play vs Non-Fair-Play

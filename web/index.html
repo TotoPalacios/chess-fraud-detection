@@ -624,10 +624,8 @@
           </button>
         </div>
 
-        <div class="cm-board-stage" id="cmBoardStage" aria-label="3D starting chess board with single crimson pawn on e3 representing 1 in 38 fair play bans">
-          <canvas class="cm-board-canvas" id="cmBoardCanvas"></canvas>
-          <svg class="cm-board-leader" id="cmBoardLeaderSvg" aria-hidden="true"></svg>
-          <span class="cm-board-callout mono" id="cmBoardCalloutLabel">1 IN 38 &middot; FAIR PLAY BAN</span>
+        <div class="cm-board-stage is-ready" id="cmBoardStage">
+          <img class="cm-hero-board-img" src="hero_board.png" alt="Obsidian glass chess board with a single crimson glass pawn representing 1 in 32 fair play bans and account closures" decoding="async">
         </div>
       </div>
 
@@ -851,8 +849,6 @@
   <script src="fairplay_data.js"></script>
   <script src="world_data.js"></script>
   <script src="world_map.js"></script>
-  <script src="three.min.js"></script>
-  <script src="hero_chessboard.js"></script>
   <script src="chess_audit.js"></script>
   <script src="app.js"></script>
 </body>
