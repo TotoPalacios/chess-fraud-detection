@@ -1354,7 +1354,7 @@
         ${renderPawnGrid(denomFp, 23, "cm-pawn-signal", "cols-19", `1 in ${denomFp} opponents later banned for fair play violations`)}
         <div class="cm-footnote">
           <span>${cb.avgPct}% of opponents &middot; average across ${cb.players.toLocaleString("en-US")} players</span>
-          <span>Source: <a href="${escapeHtml(cb.source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(cb.source.label)}</a> (updated ${escapeHtml(cb.updated)})</span>
+          <span>Updated ${escapeHtml(cb.updated)}</span>
         </div>
       </article>
     `;
