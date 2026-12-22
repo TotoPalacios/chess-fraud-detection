@@ -1436,10 +1436,9 @@
       if (state.view !== "cheatmeter" || !elNode) return 0;
       const rect = elNode.getBoundingClientRect();
       if (rect.height < 10) return 0;
-      // Hold at 0 until the full card/graph is completely inside the viewport (or centered on tall screens)
-      const fullCardInViewTop = window.innerHeight - rect.height - 24;
-      const startY = Math.min(window.innerHeight * 0.50, fullCardInViewTop);
-      const travel = Math.max(240, Math.min(360, window.innerHeight * 0.34));
+      // Start slightly earlier once the pawn grid is comfortably in view, and finish in a short, snappy scroll
+      const startY = Math.min(window.innerHeight * 0.68, window.innerHeight - 220);
+      const travel = Math.max(140, Math.min(200, window.innerHeight * 0.20));
       const endY = startY - travel;
       const raw = (startY - rect.top) / Math.max(1, startY - endY);
       return Math.max(0, Math.min(1, raw));
@@ -1455,7 +1454,7 @@
           item.render(1);
           continue;
         }
-        item.current += (target - item.current) * 0.12;
+        item.current += (target - item.current) * 0.18;
         if (Math.abs(target - item.current) < 0.0015) {
           item.current = target;
           item.render(item.current);
