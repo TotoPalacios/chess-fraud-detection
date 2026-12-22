@@ -4756,7 +4756,7 @@ body:not(.is-cheatmeter-view) .container {
   background: var(--ed-bar-track);
 }
 
-#view-audit .wdl-w { background: var(--ed-bar-common); }
+#view-audit .wdl-w { background: #85BB65; }
 #view-audit .wdl-d { background: var(--neutral-bar); }
 #view-audit .wdl-l { background: var(--signal); }
 
