@@ -3344,8 +3344,9 @@ body.is-cheatmeter-view .container {
   padding-block: clamp(36px, 5vh, 60px);
   display: flex;
   flex-direction: column;
-  align-items: stretch;
+  align-items: center;
   justify-content: space-between;
+  text-align: center;
   gap: 20px;
 }
 
@@ -3367,42 +3368,45 @@ body.is-cheatmeter-view .container {
   align-items: center;
   justify-content: center;
   text-align: center;
-  gap: 20px;
+  gap: 22px;
 }
 
 .cm-ring-gauge-wrap {
   position: relative;
-  width: clamp(188px, 15vw, 224px);
-  height: clamp(188px, 15vw, 224px);
+  width: clamp(228px, 18vw, 276px);
+  height: clamp(228px, 18vw, 276px);
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.cm-ring-svg-lg {
+.cm-ring-gauge-wrap .cm-ring-svg-lg {
   width: 100%;
   height: 100%;
+  flex-shrink: 0;
   overflow: visible;
 }
 
-.cm-ring-track-lg {
-  stroke-width: 14;
+.cm-ring-gauge-wrap .cm-ring-track-lg {
+  fill: none;
+  stroke-width: 16;
   stroke: rgba(255, 255, 255, 0.08);
 }
 
-[data-theme="light"] .cm-ring-track-lg {
+[data-theme="light"] .cm-ring-gauge-wrap .cm-ring-track-lg {
   stroke: rgba(18, 19, 21, 0.10);
 }
 
-.cm-ring-arc-lg {
+.cm-ring-gauge-wrap .cm-ring-arc-lg {
+  fill: none;
   stroke: url(#cmExposureGrad);
-  stroke-width: 14;
+  stroke-width: 16;
   stroke-linecap: round;
-  filter: drop-shadow(0 0 18px rgba(239, 68, 68, 0.34));
+  filter: drop-shadow(0 0 22px rgba(239, 68, 68, 0.38));
 }
 
-[data-theme="light"] .cm-ring-arc-lg {
-  filter: drop-shadow(0 0 12px rgba(185, 28, 28, 0.22));
+[data-theme="light"] .cm-ring-gauge-wrap .cm-ring-arc-lg {
+  filter: drop-shadow(0 0 14px rgba(185, 28, 28, 0.24));
 }
 
 .cm-ring-center-num {
@@ -3412,7 +3416,7 @@ body.is-cheatmeter-view .container {
   align-items: center;
   justify-content: center;
   font-family: var(--font-serif);
-  font-size: clamp(44px, 3.6vw, 56px);
+  font-size: clamp(54px, 4.4vw, 68px);
   font-weight: 700;
   line-height: 1;
   letter-spacing: -0.025em;
@@ -3438,7 +3442,7 @@ body.is-cheatmeter-view .container {
 }
 
 .cm-pair-39-foot {
-  align-self: flex-start;
+  align-self: center;
 }
 
 .cm-serif-ratio.cm-ratio-compact {
