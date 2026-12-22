@@ -2,6 +2,8 @@
 
 A Python-based chess analytics project that identifies unusual playing patterns through Stockfish evaluations, move accuracy, and decision-time behavior.
 
+For an interactive overview of the project, visit [FairPlay Studio](https://totopalacios.github.io/chess-fraud-detection/).
+
 The system compares player performance against statistical benchmarks and assigns risk scores to highlight profiles that may require further review. It also includes an individual player analysis tool that compares recent behavior against the player's own historical performance.
 
 A high risk score indicates statistical anomalies, not proof of cheating.
