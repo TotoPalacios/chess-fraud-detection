@@ -4740,6 +4740,10 @@ body:not(.is-cheatmeter-view) .container {
   color: var(--signal);
 }
 
+#view-audit .kpi-value.win {
+  color: #85BB65;
+}
+
 #view-audit .kpi-value.warn {
   color: var(--amber-body);
 }

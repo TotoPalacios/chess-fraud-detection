@@ -283,7 +283,18 @@
     el("kpiBannedSub").textContent = `${sum.uniqueBannedOpponents} unique opponent${sum.uniqueBannedOpponents === 1 ? "" : "s"}`;
     el("kpiOtherClosures").textContent = String(abuseGames);
     el("kpiBannedWdl").textContent = `${bWdl.win}-${bWdl.draw}-${bWdl.loss}`;
-    el("kpiRatingLost").textContent = sum.ratingPointsLost > 0 ? `-${sum.ratingPointsLost}` : "0";
+    const ratingLostEl = el("kpiRatingLost");
+    const lostVal = Number(sum.ratingPointsLost) || 0;
+    if (lostVal > 0) {
+      ratingLostEl.textContent = `-${lostVal}`;
+      ratingLostEl.className = "kpi-value danger";
+    } else if (lostVal < 0) {
+      ratingLostEl.textContent = `+${Math.abs(lostVal)}`;
+      ratingLostEl.className = "kpi-value win";
+    } else {
+      ratingLostEl.textContent = "0";
+      ratingLostEl.className = "kpi-value";
+    }
     el("kpiNetDelta").textContent = `Net delta: ${sum.netRatingDelta > 0 ? "+" : ""}${sum.netRatingDelta}`;
     const bScoreTxt = sum.bannedScorePct !== null ? `${sum.bannedScorePct.toFixed(1)}%` : "-";
     el("kpiUsualScore").textContent = `Score ${bScoreTxt} vs usual ${sum.usualScorePct.toFixed(1)}%`;
