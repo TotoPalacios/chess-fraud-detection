@@ -1418,18 +1418,14 @@
     const calloutDot = el("cmPawnCalloutDot");
     const calloutPath = el("cmPawnCalloutPath");
     const calloutText = el("cmPawnCalloutText");
-    const btn2x19 = el("cmPawnBtn2x19");
-    const btn3row = el("cmPawnBtn3row");
-    const switchThumb = el("cmPawnThumb");
     const replayBtn = el("cmPawnReplayBtn");
     const pawnTooltip = el("pawnTooltip");
-    if (!pawnMatrix || !matrixStage || !btn2x19 || !btn3row || !switchThumb || !replayBtn) return;
+    if (!pawnMatrix || !matrixStage || !replayBtn) return;
 
     const TOTAL = cb.ratioDenominator || 38;
     const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const svgNS = "http://www.w3.org/2000/svg";
-    let currentMode = "2x19";
-    let anomalyIndex = 23;
+    const anomalyIndex = 23;
     let currentProgress = reducedMotion ? 1 : 0;
     let calloutLength = 0;
     let animRaf = 0;
@@ -1519,32 +1515,16 @@
       pawnNodes.push({ index: i, slot, aura, floor, redUse, bounceRect, row: 0, col: 0, bounceDir: null });
     }
 
-    function assignLayoutMetadata(mode) {
-      if (mode === "2x19") {
-        anomalyIndex = 23;
-        pawnNodes.forEach((p, i) => {
-          p.row = i < 19 ? 0 : 1;
-          p.col = i % 19;
-          p.bounceDir = null;
-          p.slot.classList.toggle("is-anomaly", i === anomalyIndex);
-        });
-        if (pawnNodes[22]) pawnNodes[22].bounceDir = "right";
-        if (pawnNodes[24]) pawnNodes[24].bounceDir = "left";
-        if (pawnNodes[4]) pawnNodes[4].bounceDir = "bottom";
-      } else {
-        anomalyIndex = 17;
-        pawnNodes.forEach((p, i) => {
-          if (i < 13) { p.row = 0; p.col = i; }
-          else if (i < 25) { p.row = 1; p.col = i - 13; }
-          else { p.row = 2; p.col = i - 25; }
-          p.bounceDir = null;
-          p.slot.classList.toggle("is-anomaly", i === anomalyIndex);
-        });
-        if (pawnNodes[16]) pawnNodes[16].bounceDir = "right";
-        if (pawnNodes[18]) pawnNodes[18].bounceDir = "left";
-        if (pawnNodes[4]) pawnNodes[4].bounceDir = "bottom";
-        if (pawnNodes[5]) pawnNodes[5].bounceDir = "bottom";
-      }
+    function assignLayoutMetadata() {
+      pawnNodes.forEach((p, i) => {
+        p.row = i < 19 ? 0 : 1;
+        p.col = i % 19;
+        p.bounceDir = null;
+        p.slot.classList.toggle("is-anomaly", i === anomalyIndex);
+      });
+      if (pawnNodes[22]) pawnNodes[22].bounceDir = "right";
+      if (pawnNodes[24]) pawnNodes[24].bounceDir = "left";
+      if (pawnNodes[4]) pawnNodes[4].bounceDir = "bottom";
       pawnNodes.forEach((p) => {
         if (p.bounceDir === "right") p.bounceRect.setAttribute("fill", "url(#g-bounce-right)");
         else if (p.bounceDir === "left") p.bounceRect.setAttribute("fill", "url(#g-bounce-left)");
@@ -1559,25 +1539,10 @@
       });
     }
 
-    function mountModeDOM(mode) {
+    function mountModeDOM() {
       pawnMatrix.innerHTML = "";
-      pawnMatrix.className = `cm-pawn-matrix mode-${mode}`;
-      if (mode === "2x19") {
-        pawnNodes.forEach((p) => pawnMatrix.appendChild(p.slot));
-      } else {
-        [pawnNodes.slice(0, 13), pawnNodes.slice(13, 25), pawnNodes.slice(25, TOTAL)].forEach((rowNodes) => {
-          const rowEl = document.createElement("div");
-          rowEl.className = "cm-brick-row";
-          rowNodes.forEach((p) => rowEl.appendChild(p.slot));
-          pawnMatrix.appendChild(rowEl);
-        });
-      }
-    }
-
-    function updateSwitchThumb() {
-      const activeBtn = currentMode === "2x19" ? btn2x19 : btn3row;
-      switchThumb.style.width = `${activeBtn.offsetWidth}px`;
-      switchThumb.style.transform = `translateX(${activeBtn.offsetLeft - 3}px)`;
+      pawnMatrix.className = "cm-pawn-matrix mode-2x19";
+      pawnNodes.forEach((p) => pawnMatrix.appendChild(p.slot));
     }
 
     function updateCalloutGeometry() {
@@ -1603,8 +1568,8 @@
     function renderState(p) {
       const anomT = easeOutCubic(clamp((p - 0.56) / 0.32, 0, 1));
       const calloutT = easeOutCubic(clamp((p - 0.66) / 0.24, 0, 1));
-      const maxCols = currentMode === "2x19" ? 19 : 13;
-      const maxRows = currentMode === "2x19" ? 2 : 3;
+      const maxCols = 19;
+      const maxRows = 2;
 
       for (let i = 0; i < pawnNodes.length; i++) {
         const item = pawnNodes[i];
@@ -1659,61 +1624,17 @@
       animRaf = requestAnimationFrame(step);
     }
 
-    function switchLayout(nextMode) {
-      if (nextMode === currentMode) return;
-      const firstRects = pawnNodes.map((p) => p.slot.getBoundingClientRect());
-      currentMode = nextMode;
-      btn2x19.setAttribute("aria-pressed", String(nextMode === "2x19"));
-      btn3row.setAttribute("aria-pressed", String(nextMode === "3row"));
-      updateSwitchThumb();
-      assignLayoutMetadata(nextMode);
-      mountModeDOM(nextMode);
-      if (!reducedMotion) {
-        if (calloutDot) calloutDot.setAttribute("opacity", "0");
-        if (calloutPath) calloutPath.style.opacity = "0";
-        if (calloutText) calloutText.setAttribute("opacity", "0");
-        pawnNodes.forEach((p, i) => {
-          const last = p.slot.getBoundingClientRect();
-          const dx = firstRects[i].left - last.left;
-          const dy = firstRects[i].top - last.top;
-          const sx = last.width ? firstRects[i].width / last.width : 1;
-          const sy = last.height ? firstRects[i].height / last.height : 1;
-          p.slot.animate(
-            [
-              { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})` },
-              { transform: p.slot.style.transform || "translate3d(0, 0, 0) scale(1)" }
-            ],
-            { duration: 500, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
-          );
-        });
-        setTimeout(() => {
-          if (calloutPath) calloutPath.style.opacity = "1";
-          updateCalloutGeometry();
-          renderState(currentProgress);
-        }, 520);
-      } else {
-        requestAnimationFrame(() => {
-          updateCalloutGeometry();
-          renderState(currentProgress);
-        });
-      }
-    }
-
-    btn2x19.addEventListener("click", () => switchLayout("2x19"));
-    btn3row.addEventListener("click", () => switchLayout("3row"));
     replayBtn.addEventListener("click", playSweep);
 
     window.addEventListener("resize", () => {
-      updateSwitchThumb();
       updateCalloutGeometry();
       renderState(currentProgress);
     }, { passive: true });
 
-    assignLayoutMetadata(currentMode);
-    mountModeDOM(currentMode);
+    assignLayoutMetadata();
+    mountModeDOM();
 
     requestAnimationFrame(() => {
-      updateSwitchThumb();
       updateCalloutGeometry();
       renderState(reducedMotion ? 1 : 0);
     });
@@ -1721,7 +1642,6 @@
     if (!reducedMotion && typeof IntersectionObserver === "function") {
       const obs = new IntersectionObserver((entries) => {
         if (entries.some((en) => en.isIntersecting) && !hasPlayed) {
-          updateSwitchThumb();
           updateCalloutGeometry();
           playSweep();
           obs.disconnect();
@@ -1762,11 +1682,6 @@
             </div>
           </div>
           <div class="cm-row-01-controls">
-            <div class="cm-layout-switch" role="group" aria-label="Pawn grid layout">
-              <div class="cm-switch-thumb" id="cmPawnThumb" aria-hidden="true"></div>
-              <button type="button" class="cm-switch-btn" id="cmPawnBtn2x19" data-pmode="2x19" aria-pressed="true">2x19</button>
-              <button type="button" class="cm-switch-btn" id="cmPawnBtn3row" data-pmode="3row" aria-pressed="false">3-Row (13&middot;12&middot;13)</button>
-            </div>
             <button type="button" class="cm-glass-btn btn-magnetic" id="cmPawnReplayBtn">Replay</button>
           </div>
         </div>
