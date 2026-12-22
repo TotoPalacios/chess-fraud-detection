@@ -138,6 +138,115 @@
         <path d="M9.5 9.5a2.6 2.6 0 0 1 5 1c0 1.6-2.5 2-2.5 3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
         <circle cx="12" cy="17.2" r="1" fill="currentColor"/>
       </symbol>
+
+      <!-- Sculpted 38-Pawn Matrix Gradients & Sprites (viewBox 0 0 68 102) -->
+      <linearGradient id="g-body-dark" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="var(--p-dark)"/>
+        <stop offset="28%" stop-color="var(--p-mid)"/>
+        <stop offset="68%" stop-color="var(--p-lit)"/>
+        <stop offset="92%" stop-color="var(--p-rim)"/>
+        <stop offset="100%" stop-color="var(--p-dark)"/>
+      </linearGradient>
+      <linearGradient id="g-base-dark" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="var(--p-dark)"/>
+        <stop offset="22%" stop-color="var(--p-mid)"/>
+        <stop offset="72%" stop-color="var(--p-lit)"/>
+        <stop offset="94%" stop-color="var(--p-spec)" stop-opacity="0.85"/>
+        <stop offset="100%" stop-color="var(--p-dark)"/>
+      </linearGradient>
+      <radialGradient id="g-head-dark" cx="64%" cy="32%" r="64%" fx="68%" fy="28%">
+        <stop offset="0%" stop-color="var(--p-spec)" stop-opacity="0.92"/>
+        <stop offset="26%" stop-color="var(--p-rim)"/>
+        <stop offset="62%" stop-color="var(--p-mid)"/>
+        <stop offset="100%" stop-color="var(--p-dark)"/>
+      </radialGradient>
+      <linearGradient id="g-collar-dark" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="var(--p-dark)"/>
+        <stop offset="40%" stop-color="var(--p-lit)"/>
+        <stop offset="80%" stop-color="var(--p-spec)" stop-opacity="0.82"/>
+        <stop offset="100%" stop-color="var(--p-mid)"/>
+      </linearGradient>
+      <linearGradient id="g-body-red" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#7F1D1D"/>
+        <stop offset="24%" stop-color="#B91C1C"/>
+        <stop offset="56%" stop-color="#EF4444"/>
+        <stop offset="84%" stop-color="#FF4D58"/>
+        <stop offset="100%" stop-color="#991B1B"/>
+      </linearGradient>
+      <linearGradient id="g-base-red" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#7F1D1D"/>
+        <stop offset="20%" stop-color="#DC2626"/>
+        <stop offset="62%" stop-color="#EF4444"/>
+        <stop offset="88%" stop-color="#FF5C66"/>
+        <stop offset="100%" stop-color="#7F1D1D"/>
+      </linearGradient>
+      <radialGradient id="g-head-red" cx="62%" cy="30%" r="64%" fx="66%" fy="25%">
+        <stop offset="0%" stop-color="#FF9EA5"/>
+        <stop offset="18%" stop-color="#FF3B47"/>
+        <stop offset="52%" stop-color="#DC2626"/>
+        <stop offset="86%" stop-color="#8A1019"/>
+        <stop offset="100%" stop-color="#580A10"/>
+      </radialGradient>
+      <linearGradient id="g-collar-red" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#8A1019"/>
+        <stop offset="35%" stop-color="#EF4444"/>
+        <stop offset="76%" stop-color="#FF7A83"/>
+        <stop offset="100%" stop-color="#991B1B"/>
+      </linearGradient>
+      <linearGradient id="g-bounce-right" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="55%" stop-color="#FF3B47" stop-opacity="0"/>
+        <stop offset="100%" stop-color="#FF3B47" stop-opacity="0.72"/>
+      </linearGradient>
+      <linearGradient id="g-bounce-left" x1="100%" y1="0%" x2="0%" y2="0%">
+        <stop offset="55%" stop-color="#FF3B47" stop-opacity="0"/>
+        <stop offset="100%" stop-color="#FF3B47" stop-opacity="0.72"/>
+      </linearGradient>
+      <linearGradient id="g-bounce-bottom" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="60%" stop-color="#FF3B47" stop-opacity="0"/>
+        <stop offset="100%" stop-color="#FF3B47" stop-opacity="0.58"/>
+      </linearGradient>
+      <radialGradient id="g-contact-shadow" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="var(--p-shadow)"/>
+        <stop offset="70%" stop-color="var(--p-shadow)" stop-opacity="0.45"/>
+        <stop offset="100%" stop-color="var(--p-shadow)" stop-opacity="0"/>
+      </radialGradient>
+      <g id="pawn-sculpture-dark">
+        <ellipse cx="34" cy="97.5" rx="28" ry="3.8" fill="url(#g-contact-shadow)"/>
+        <path d="M5.5 92.5 C5.5 96.4 18 98 34 98 C50 98 62.5 96.4 62.5 92.5 L62.5 90.2 C62.5 87.2 52 84.8 34 84.8 C16 84.8 5.5 87.2 5.5 90.2 Z" fill="url(#g-base-dark)"/>
+        <path d="M9.5 85.2 C9.5 82.2 18.8 79.4 34 79.4 C49.2 79.4 58.5 82.2 58.5 85.2 C58.5 88.2 49.2 90 34 90 C18.8 90 9.5 88.2 9.5 85.2 Z" fill="url(#g-collar-dark)"/>
+        <path d="M13 82.5 Q34 78.6 55 82.5" fill="none" stroke="var(--p-spec)" stroke-opacity="0.42" stroke-width="0.9" stroke-linecap="round"/>
+        <path d="M14.5 79.8 C16.5 74.5 21.5 71.8 34 71.8 C46.5 71.8 51.5 74.5 53.5 79.8 C53.5 81.8 45.2 83.2 34 83.2 C22.8 83.2 14.5 81.8 14.5 79.8 Z" fill="url(#g-body-dark)"/>
+        <path d="M17.5 73.2 C22.5 61.5 24.4 48.2 23.6 38.6 L44.4 38.6 C43.6 48.2 45.5 61.5 50.5 73.2 C46.2 75 40.5 75.8 34 75.8 C27.5 75.8 21.8 75 17.5 73.2 Z" fill="url(#g-body-dark)"/>
+        <path d="M43.2 41 C42.8 49.5 44.6 61.5 48.6 71.4" fill="none" stroke="var(--p-spec)" stroke-opacity="0.52" stroke-width="1" stroke-linecap="round"/>
+        <path d="M23.5 38.8 Q34 42.2 44.5 38.8 L44.1 43.2 Q34 45.4 23.9 43.2 Z" fill="var(--p-collar-shadow)"/>
+        <path d="M15.8 35.6 C15.8 32.8 23.8 30.8 34 30.8 C44.2 30.8 52.2 32.8 52.2 35.6 C52.2 38.4 44.2 40.4 34 40.4 C23.8 40.4 15.8 38.4 15.8 35.6 Z" fill="url(#g-collar-dark)"/>
+        <path d="M18.6 33.4 Q34 30.2 49.4 33.4" fill="none" stroke="var(--p-spec)" stroke-opacity="0.52" stroke-width="0.95" stroke-linecap="round"/>
+        <circle cx="34" cy="18.2" r="15.8" fill="url(#g-head-dark)"/>
+        <path d="M38.2 7.2 A12.2 12.2 0 0 1 46.2 17.2" fill="none" stroke="#FFFFFF" stroke-opacity="0.34" stroke-width="1.35" stroke-linecap="round"/>
+        <path d="M22.5 23.8 A11.6 11.6 0 0 0 28.4 30.1" fill="none" stroke="var(--p-spec)" stroke-opacity="0.22" stroke-width="1" stroke-linecap="round"/>
+      </g>
+      <g id="pawn-sculpture-red">
+        <path d="M5.5 92.5 C5.5 96.4 18 98 34 98 C50 98 62.5 96.4 62.5 92.5 L62.5 90.2 C62.5 87.2 52 84.8 34 84.8 C16 84.8 5.5 87.2 5.5 90.2 Z" fill="url(#g-base-red)"/>
+        <path d="M9.5 85.2 C9.5 82.2 18.8 79.4 34 79.4 C49.2 79.4 58.5 82.2 58.5 85.2 C58.5 88.2 49.2 90 34 90 C18.8 90 9.5 88.2 9.5 85.2 Z" fill="url(#g-collar-red)"/>
+        <path d="M13 82.5 Q34 78.6 55 82.5" fill="none" stroke="#FFB4B9" stroke-opacity="0.75" stroke-width="1" stroke-linecap="round"/>
+        <path d="M14.5 79.8 C16.5 74.5 21.5 71.8 34 71.8 C46.5 71.8 51.5 74.5 53.5 79.8 C53.5 81.8 45.2 83.2 34 83.2 C22.8 83.2 14.5 81.8 14.5 79.8 Z" fill="url(#g-body-red)"/>
+        <path d="M17.5 73.2 C22.5 61.5 24.4 48.2 23.6 38.6 L44.4 38.6 C43.6 48.2 45.5 61.5 50.5 73.2 C46.2 75 40.5 75.8 34 75.8 C27.5 75.8 21.8 75 17.5 73.2 Z" fill="url(#g-body-red)"/>
+        <path d="M27.5 46 C26.6 54.5 25.5 63.5 22.8 71" fill="none" stroke="#FF9EA5" stroke-opacity="0.44" stroke-width="1.4" stroke-linecap="round"/>
+        <path d="M43.2 41 C42.8 49.5 44.6 61.5 48.6 71.4" fill="none" stroke="#FFE4E6" stroke-opacity="0.88" stroke-width="1.15" stroke-linecap="round"/>
+        <path d="M23.5 38.8 Q34 42.2 44.5 38.8 L44.1 43.2 Q34 45.4 23.9 43.2 Z" fill="#580A10" fill-opacity="0.58"/>
+        <path d="M15.8 35.6 C15.8 32.8 23.8 30.8 34 30.8 C44.2 30.8 52.2 32.8 52.2 35.6 C52.2 38.4 44.2 40.4 34 40.4 C23.8 40.4 15.8 38.4 15.8 35.6 Z" fill="url(#g-collar-red)"/>
+        <path d="M18.6 33.4 Q34 30.2 49.4 33.4" fill="none" stroke="#FFE4E6" stroke-opacity="0.82" stroke-width="1.1" stroke-linecap="round"/>
+        <circle cx="34" cy="18.2" r="15.8" fill="url(#g-head-red)"/>
+        <path d="M38 6.8 A12.2 12.2 0 0 1 46.4 17" fill="none" stroke="#FFFFFF" stroke-opacity="0.90" stroke-width="1.7" stroke-linecap="round"/>
+        <circle cx="39.5" cy="11.2" r="2.2" fill="#FFFFFF" fill-opacity="0.72"/>
+        <path d="M22.2 23.8 A11.8 11.8 0 0 0 28.8 30.5" fill="none" stroke="#FF9EA5" stroke-opacity="0.55" stroke-width="1.2" stroke-linecap="round"/>
+      </g>
+      <clipPath id="pawn-clip">
+        <circle cx="34" cy="18.2" r="15.8"/>
+        <ellipse cx="34" cy="35.6" rx="18.2" ry="4.8"/>
+        <path d="M17.5 73.2 C22.5 61.5 24.4 48.2 23.6 38.6 L44.4 38.6 C43.6 48.2 45.5 61.5 50.5 73.2 Z"/>
+        <path d="M5.5 92.5 C5.5 96.4 18 98 34 98 C50 98 62.5 96.4 62.5 92.5 L62.5 90.2 C62.5 87.2 52 84.8 34 84.8 C16 84.8 5.5 87.2 5.5 90.2 Z"/>
+      </clipPath>
     </defs>
   </svg>
 
@@ -844,6 +953,7 @@
     <span>Zero-Stockfish client mode ready for GitHub Pages. Run <code class="mono">python src/web_server.py</code> for local Stockfish auto-hook.</span>
   </footer>
 
+  <div class="pawn-tooltip" id="pawnTooltip" role="tooltip" aria-hidden="true"></div>
   <script src="showcase_data.js"></script>
   <script src="sample_audit_data.js"></script>
   <script src="fairplay_data.js"></script>

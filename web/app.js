@@ -1412,6 +1412,325 @@
     `;
   }
 
+  function initSculptedPawnMatrix(cb) {
+    const pawnMatrix = el("cmPawnMatrix");
+    const matrixStage = el("cmPawnStage");
+    const calloutDot = el("cmPawnCalloutDot");
+    const calloutPath = el("cmPawnCalloutPath");
+    const calloutText = el("cmPawnCalloutText");
+    const btn2x19 = el("cmPawnBtn2x19");
+    const btn3row = el("cmPawnBtn3row");
+    const switchThumb = el("cmPawnThumb");
+    const replayBtn = el("cmPawnReplayBtn");
+    const pawnTooltip = el("pawnTooltip");
+    if (!pawnMatrix || !matrixStage || !btn2x19 || !btn3row || !switchThumb || !replayBtn) return;
+
+    const TOTAL = cb.ratioDenominator || 38;
+    const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const svgNS = "http://www.w3.org/2000/svg";
+    let currentMode = "2x19";
+    let anomalyIndex = 23;
+    let currentProgress = reducedMotion ? 1 : 0;
+    let calloutLength = 0;
+    let animRaf = 0;
+    let hasPlayed = reducedMotion;
+
+    const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+    const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+    const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+    const pawnNodes = [];
+    for (let i = 0; i < TOTAL; i++) {
+      const slot = document.createElement("div");
+      slot.className = "cm-pawn-slot";
+      slot.setAttribute("role", "listitem");
+      slot.setAttribute("tabindex", "0");
+      slot.dataset.idx = String(i);
+
+      const aura = document.createElement("div");
+      aura.className = "anomaly-aura";
+      slot.appendChild(aura);
+
+      const floor = document.createElement("div");
+      floor.className = "anomaly-floor";
+      slot.appendChild(floor);
+
+      const svg = document.createElementNS(svgNS, "svg");
+      svg.setAttribute("viewBox", "0 0 68 102");
+      svg.setAttribute("class", "cm-pawn-svg");
+      svg.setAttribute("aria-hidden", "true");
+
+      const darkUse = document.createElementNS(svgNS, "use");
+      darkUse.setAttribute("href", "#pawn-sculpture-dark");
+      svg.appendChild(darkUse);
+
+      const bounceRect = document.createElementNS(svgNS, "rect");
+      bounceRect.setAttribute("x", "0");
+      bounceRect.setAttribute("y", "0");
+      bounceRect.setAttribute("width", "68");
+      bounceRect.setAttribute("height", "102");
+      bounceRect.setAttribute("clip-path", "url(#pawn-clip)");
+      bounceRect.setAttribute("class", "bounce-overlay");
+      bounceRect.setAttribute("fill", "url(#g-bounce-right)");
+      svg.appendChild(bounceRect);
+
+      const redUse = document.createElementNS(svgNS, "use");
+      redUse.setAttribute("href", "#pawn-sculpture-red");
+      redUse.setAttribute("class", "anomaly-red-layer");
+      svg.appendChild(redUse);
+
+      slot.appendChild(svg);
+
+      const showTooltip = (e) => {
+        if (!pawnTooltip) return;
+        pawnMatrix.classList.add("is-hovering");
+        slot.classList.add("is-hovered");
+        if (i === anomalyIndex) {
+          pawnTooltip.innerHTML = `<span class="tt-red">Anomaly</span> &middot; 1 in ${TOTAL} banned for fair play (${cb.avgPct}% avg)`;
+        } else {
+          pawnTooltip.textContent = `Opponent ${String(i + 1).padStart(2, "0")} of ${TOTAL} \u00B7 No ban recorded`;
+        }
+        const rect = slot.getBoundingClientRect();
+        pawnTooltip.style.left = `${e && e.clientX ? e.clientX : rect.left + rect.width / 2}px`;
+        pawnTooltip.style.top = `${e && e.clientY ? e.clientY - 8 : rect.top}px`;
+        pawnTooltip.classList.add("is-visible");
+        pawnTooltip.setAttribute("aria-hidden", "false");
+      };
+      const moveTooltip = (e) => {
+        if (!pawnTooltip || !pawnTooltip.classList.contains("is-visible")) return;
+        pawnTooltip.style.left = `${e.clientX}px`;
+        pawnTooltip.style.top = `${e.clientY - 8}px`;
+      };
+      const hideTooltip = () => {
+        pawnMatrix.classList.remove("is-hovering");
+        slot.classList.remove("is-hovered");
+        if (pawnTooltip) {
+          pawnTooltip.classList.remove("is-visible");
+          pawnTooltip.setAttribute("aria-hidden", "true");
+        }
+      };
+
+      slot.addEventListener("mouseenter", showTooltip);
+      slot.addEventListener("mousemove", moveTooltip);
+      slot.addEventListener("mouseleave", hideTooltip);
+      slot.addEventListener("focus", () => showTooltip(null));
+      slot.addEventListener("blur", hideTooltip);
+
+      pawnNodes.push({ index: i, slot, aura, floor, redUse, bounceRect, row: 0, col: 0, bounceDir: null });
+    }
+
+    function assignLayoutMetadata(mode) {
+      if (mode === "2x19") {
+        anomalyIndex = 23;
+        pawnNodes.forEach((p, i) => {
+          p.row = i < 19 ? 0 : 1;
+          p.col = i % 19;
+          p.bounceDir = null;
+          p.slot.classList.toggle("is-anomaly", i === anomalyIndex);
+        });
+        if (pawnNodes[22]) pawnNodes[22].bounceDir = "right";
+        if (pawnNodes[24]) pawnNodes[24].bounceDir = "left";
+        if (pawnNodes[4]) pawnNodes[4].bounceDir = "bottom";
+      } else {
+        anomalyIndex = 17;
+        pawnNodes.forEach((p, i) => {
+          if (i < 13) { p.row = 0; p.col = i; }
+          else if (i < 25) { p.row = 1; p.col = i - 13; }
+          else { p.row = 2; p.col = i - 25; }
+          p.bounceDir = null;
+          p.slot.classList.toggle("is-anomaly", i === anomalyIndex);
+        });
+        if (pawnNodes[16]) pawnNodes[16].bounceDir = "right";
+        if (pawnNodes[18]) pawnNodes[18].bounceDir = "left";
+        if (pawnNodes[4]) pawnNodes[4].bounceDir = "bottom";
+        if (pawnNodes[5]) pawnNodes[5].bounceDir = "bottom";
+      }
+      pawnNodes.forEach((p) => {
+        if (p.bounceDir === "right") p.bounceRect.setAttribute("fill", "url(#g-bounce-right)");
+        else if (p.bounceDir === "left") p.bounceRect.setAttribute("fill", "url(#g-bounce-left)");
+        else if (p.bounceDir === "bottom") p.bounceRect.setAttribute("fill", "url(#g-bounce-bottom)");
+        else p.bounceRect.style.opacity = "0";
+        p.slot.setAttribute(
+          "aria-label",
+          p.index === anomalyIndex
+            ? `Anomaly: 1 in ${TOTAL} banned for fair play (${cb.avgPct}% avg)`
+            : `Opponent ${p.index + 1} of ${TOTAL}, no ban recorded`
+        );
+      });
+    }
+
+    function mountModeDOM(mode) {
+      pawnMatrix.innerHTML = "";
+      pawnMatrix.className = `cm-pawn-matrix mode-${mode}`;
+      if (mode === "2x19") {
+        pawnNodes.forEach((p) => pawnMatrix.appendChild(p.slot));
+      } else {
+        [pawnNodes.slice(0, 13), pawnNodes.slice(13, 25), pawnNodes.slice(25, TOTAL)].forEach((rowNodes) => {
+          const rowEl = document.createElement("div");
+          rowEl.className = "cm-brick-row";
+          rowNodes.forEach((p) => rowEl.appendChild(p.slot));
+          pawnMatrix.appendChild(rowEl);
+        });
+      }
+    }
+
+    function updateSwitchThumb() {
+      const activeBtn = currentMode === "2x19" ? btn2x19 : btn3row;
+      switchThumb.style.width = `${activeBtn.offsetWidth}px`;
+      switchThumb.style.transform = `translateX(${activeBtn.offsetLeft - 3}px)`;
+    }
+
+    function updateCalloutGeometry() {
+      const anom = pawnNodes[anomalyIndex];
+      if (!anom || !calloutDot || !calloutPath || !calloutText) return;
+      const stageRect = matrixStage.getBoundingClientRect();
+      const slotRect = anom.slot.getBoundingClientRect();
+      if (stageRect.width < 10 || slotRect.width < 5) return;
+      const startX = slotRect.right - stageRect.left - slotRect.width * 0.14;
+      const startY = slotRect.bottom - stageRect.top - 4;
+      const elbowX = startX + 18;
+      const elbowY = startY + 18;
+      const endX = elbowX + 36;
+      calloutDot.setAttribute("cx", startX.toFixed(1));
+      calloutDot.setAttribute("cy", startY.toFixed(1));
+      calloutPath.setAttribute("d", `M ${startX.toFixed(1)} ${startY.toFixed(1)} L ${elbowX.toFixed(1)} ${elbowY.toFixed(1)} L ${endX.toFixed(1)} ${elbowY.toFixed(1)}`);
+      calloutText.setAttribute("x", (endX + 8).toFixed(1));
+      calloutText.setAttribute("y", (elbowY + 3.5).toFixed(1));
+      calloutLength = calloutPath.getTotalLength();
+      calloutPath.style.strokeDasharray = `${calloutLength}`;
+    }
+
+    function renderState(p) {
+      const anomT = easeOutCubic(clamp((p - 0.56) / 0.32, 0, 1));
+      const calloutT = easeOutCubic(clamp((p - 0.66) / 0.24, 0, 1));
+      const maxCols = currentMode === "2x19" ? 19 : 13;
+      const maxRows = currentMode === "2x19" ? 2 : 3;
+
+      for (let i = 0; i < pawnNodes.length; i++) {
+        const item = pawnNodes[i];
+        const staggerOffset = (item.row / maxRows) * 0.18 + (item.col / maxCols) * 0.22;
+        const waveEased = easeOutCubic(clamp((p - (0.06 + staggerOffset)) / 0.24, 0, 1));
+        const baseOpacity = 0.25 + waveEased * 0.75;
+        const baseScale = 0.93 + waveEased * 0.07;
+        let ty = (1 - waveEased) * 20;
+
+        if (i === anomalyIndex) {
+          ty -= anomT * 9;
+          item.slot.style.opacity = baseOpacity.toFixed(3);
+          item.slot.style.transform = `translate3d(0, ${ty.toFixed(2)}px, 0) scale(${(baseScale + anomT * 0.04).toFixed(3)})`;
+          item.redUse.style.opacity = anomT.toFixed(3);
+          item.aura.style.opacity = (anomT * 0.95).toFixed(3);
+          item.aura.style.transform = `translate(-50%, -50%) scale(${(0.75 + anomT * 0.35).toFixed(3)})`;
+          item.floor.style.opacity = anomT.toFixed(3);
+          item.slot.classList.toggle("is-breathing", p >= 0.90);
+        } else {
+          item.slot.style.opacity = baseOpacity.toFixed(3);
+          item.slot.style.transform = `translate3d(0, ${ty.toFixed(2)}px, 0) scale(${baseScale.toFixed(3)})`;
+          item.redUse.style.opacity = "0";
+          item.aura.style.opacity = "0";
+          item.floor.style.opacity = "0";
+          item.bounceRect.style.opacity = item.bounceDir ? (anomT * 0.85).toFixed(3) : "0";
+        }
+      }
+      if (calloutLength > 0 && calloutPath) {
+        calloutPath.style.strokeDashoffset = (calloutLength * (1 - calloutT)).toFixed(2);
+      }
+      if (calloutDot) calloutDot.setAttribute("opacity", calloutT.toFixed(3));
+      if (calloutText) calloutText.setAttribute("opacity", calloutT.toFixed(3));
+    }
+
+    function playSweep() {
+      if (animRaf) cancelAnimationFrame(animRaf);
+      if (reducedMotion) {
+        currentProgress = 1;
+        renderState(1);
+        return;
+      }
+      hasPlayed = true;
+      const startAt = performance.now();
+      const duration = 2200;
+      const step = (now) => {
+        const rawT = clamp((now - startAt) / duration, 0, 1);
+        currentProgress = easeInOutCubic(rawT);
+        renderState(currentProgress);
+        if (rawT < 1) animRaf = requestAnimationFrame(step);
+        else animRaf = 0;
+      };
+      animRaf = requestAnimationFrame(step);
+    }
+
+    function switchLayout(nextMode) {
+      if (nextMode === currentMode) return;
+      const firstRects = pawnNodes.map((p) => p.slot.getBoundingClientRect());
+      currentMode = nextMode;
+      btn2x19.setAttribute("aria-pressed", String(nextMode === "2x19"));
+      btn3row.setAttribute("aria-pressed", String(nextMode === "3row"));
+      updateSwitchThumb();
+      assignLayoutMetadata(nextMode);
+      mountModeDOM(nextMode);
+      if (!reducedMotion) {
+        if (calloutDot) calloutDot.setAttribute("opacity", "0");
+        if (calloutPath) calloutPath.style.opacity = "0";
+        if (calloutText) calloutText.setAttribute("opacity", "0");
+        pawnNodes.forEach((p, i) => {
+          const last = p.slot.getBoundingClientRect();
+          const dx = firstRects[i].left - last.left;
+          const dy = firstRects[i].top - last.top;
+          const sx = last.width ? firstRects[i].width / last.width : 1;
+          const sy = last.height ? firstRects[i].height / last.height : 1;
+          p.slot.animate(
+            [
+              { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})` },
+              { transform: p.slot.style.transform || "translate3d(0, 0, 0) scale(1)" }
+            ],
+            { duration: 500, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+          );
+        });
+        setTimeout(() => {
+          if (calloutPath) calloutPath.style.opacity = "1";
+          updateCalloutGeometry();
+          renderState(currentProgress);
+        }, 520);
+      } else {
+        requestAnimationFrame(() => {
+          updateCalloutGeometry();
+          renderState(currentProgress);
+        });
+      }
+    }
+
+    btn2x19.addEventListener("click", () => switchLayout("2x19"));
+    btn3row.addEventListener("click", () => switchLayout("3row"));
+    replayBtn.addEventListener("click", playSweep);
+
+    window.addEventListener("resize", () => {
+      updateSwitchThumb();
+      updateCalloutGeometry();
+      renderState(currentProgress);
+    }, { passive: true });
+
+    assignLayoutMetadata(currentMode);
+    mountModeDOM(currentMode);
+
+    requestAnimationFrame(() => {
+      updateSwitchThumb();
+      updateCalloutGeometry();
+      renderState(reducedMotion ? 1 : 0);
+    });
+
+    if (!reducedMotion && typeof IntersectionObserver === "function") {
+      const obs = new IntersectionObserver((entries) => {
+        if (entries.some((en) => en.isIntersecting) && !hasPlayed) {
+          updateSwitchThumb();
+          updateCalloutGeometry();
+          playSweep();
+          obs.disconnect();
+        }
+      }, { threshold: 0.2 });
+      obs.observe(el("cmRow01") || pawnMatrix);
+    }
+  }
+
   function renderCheatMeter() {
     const fp = window.FAIRPLAY_DATA;
     if (!fp) return;
@@ -1427,49 +1746,77 @@
       microEl.textContent = `*Visual rounding of 1 in ${denomFp} fair play bans (${cb.avgPct}%, ~${scaled} in 32). Full breakdown below.`;
     }
 
-    // Band A: 60% / 40% Split Fair Play vs Non-Fair-Play
+    // Band A: Full-Row 01 Sculpted 38-Pawn Matrix + Paired Exposure & Non-Fair-Play Row
     const r = 48;
     const circ = 2 * Math.PI * r;
     const pct = Math.max(0, Math.min(100, Number(cb.playersFacedBannedPct) || 0));
     const offset = circ - (pct / 100) * circ;
     el("cmBandSplit").innerHTML = `
-      <div class="cm-split-left">
-        <div>
-          <div class="cm-eyebrow mono">01 &middot; FAIR PLAY VIOLATIONS</div>
-          <div class="cm-split-left-inner">
-            <div class="cm-stat-block">
+      <div class="cm-row-01" id="cmRow01">
+        <div class="cm-row-01-head">
+          <div class="cm-row-01-title-group">
+            <div class="cm-eyebrow mono">01 &middot; FAIR PLAY VIOLATIONS &middot; FOR THE AVERAGE PLAYER</div>
+            <div class="cm-row-01-line">
               <div class="cm-serif-ratio"><span class="cm-ratio-one">1</span> in ${denomFp}</div>
-              <p class="cm-stat-caption">opponents later banned for fair play violations</p>
-              <div class="cm-stat-meta">${cb.avgPct}% of opponents &middot; average across ${cb.players.toLocaleString("en-US")} players</div>
+              <p class="cm-stat-caption">opponents was later banned for fair play violations</p>
             </div>
-            <div class="cm-ring-block">
-              <svg class="cm-ring-svg" viewBox="0 0 114 114" role="img" aria-label="${pct}% of players faced at least one opponent later banned for fair play violations">
-                <circle class="cm-ring-track" cx="57" cy="57" r="${r}"/>
-                <circle id="cmDonutArc" class="cm-ring-arc" cx="57" cy="57" r="${r}"
-                  stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
-                  data-circ="${circ.toFixed(1)}" data-target-offset="${offset.toFixed(1)}"
-                  transform="rotate(-90 57 57)"/>
-              </svg>
-              <div class="cm-ring-copy">
-                <div class="cm-serif-pct">${pct}%</div>
-                <p class="cm-ring-desc">of players faced at least one opponent later banned for fair play violations</p>
-                <div class="cm-stat-meta">${cb.players.toLocaleString("en-US")} checked player histories</div>
-              </div>
+          </div>
+          <div class="cm-row-01-controls">
+            <div class="cm-layout-switch" role="group" aria-label="Pawn grid layout">
+              <div class="cm-switch-thumb" id="cmPawnThumb" aria-hidden="true"></div>
+              <button type="button" class="cm-switch-btn" id="cmPawnBtn2x19" data-pmode="2x19" aria-pressed="true">2x19</button>
+              <button type="button" class="cm-switch-btn" id="cmPawnBtn3row" data-pmode="3row" aria-pressed="false">3-Row (13&middot;12&middot;13)</button>
+            </div>
+            <button type="button" class="cm-glass-btn btn-magnetic" id="cmPawnReplayBtn">Replay</button>
+          </div>
+        </div>
+
+        <div class="cm-matrix-viewport">
+          <div class="cm-matrix-stage" id="cmPawnStage">
+            <div class="cm-pawn-matrix mode-2x19" id="cmPawnMatrix" role="list" aria-label="${denomFp} sculpted chess pawns, 1 highlighted in crimson"></div>
+            <svg class="cm-callout-svg" id="cmPawnCalloutSvg" aria-hidden="true">
+              <circle class="cm-callout-dot" id="cmPawnCalloutDot" cx="0" cy="0" r="2.6" opacity="0"></circle>
+              <path class="cm-callout-path" id="cmPawnCalloutPath" d=""></path>
+              <text class="cm-callout-text" id="cmPawnCalloutText" x="0" y="0" opacity="0">1 OF ${denomFp} &middot; ${cb.avgPct}% BAN</text>
+            </svg>
+          </div>
+        </div>
+
+        <div class="cm-row-01-meta">
+          <span>${cb.avgPct}% of opponents &middot; average across ${cb.players.toLocaleString("en-US")} players</span>
+          <span>${escapeHtml(cb.label)} &middot; Updated ${escapeHtml(cb.updated)}</span>
+        </div>
+      </div>
+
+      <div class="cm-row-02-pair">
+        <div class="cm-pair-left">
+          <div class="cm-eyebrow mono">EXPOSURE RATE</div>
+          <div class="cm-ring-block" style="margin-top:6px;">
+            <svg class="cm-ring-svg" viewBox="0 0 114 114" role="img" aria-label="${pct}% of players faced at least one opponent later banned for fair play violations">
+              <circle class="cm-ring-track" cx="57" cy="57" r="${r}"/>
+              <circle id="cmDonutArc" class="cm-ring-arc" cx="57" cy="57" r="${r}"
+                stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
+                data-circ="${circ.toFixed(1)}" data-target-offset="${offset.toFixed(1)}"
+                transform="rotate(-90 57 57)"/>
+            </svg>
+            <div class="cm-ring-copy">
+              <div class="cm-serif-pct">${pct}%</div>
+              <p class="cm-ring-desc">of players faced at least one opponent later banned for fair play violations</p>
+              <div class="cm-stat-meta">${cb.players.toLocaleString("en-US")} checked player histories</div>
             </div>
           </div>
         </div>
-        <div class="cm-split-foot">${escapeHtml(cb.label)} &middot; Updated ${escapeHtml(cb.updated)}</div>
-      </div>
 
-      <div class="cm-split-right">
-        <div class="cm-eyebrow mono">02 &middot; NON-FAIR-PLAY CLOSURES</div>
-        <div class="cm-stat-block" style="margin-top:22px;">
+        <div class="cm-pair-right">
+          <div class="cm-eyebrow mono">02 &middot; NON-FAIR-PLAY CLOSURES</div>
           <div class="cm-serif-ratio">1 in ${denomOther}</div>
           <p class="cm-stat-caption">opponents had their account closed for another reason</p>
           <div class="cm-stat-meta">${cb.checks.toLocaleString("en-US")} checks &middot; ${escapeHtml(cb.gamesLabel)} games &middot; ${escapeHtml(cb.opponentsLabel)} opponents</div>
         </div>
       </div>
     `;
+
+    initSculptedPawnMatrix(cb);
 
     // Band B: Official Platform Evidence (3-column hairline strip)
     const officialCells = [
