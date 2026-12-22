@@ -507,8 +507,7 @@
       behavioralSignals: acct.behavioralSignals,
       summary: acct.summary
     };
-    const warnSuffix = Array.isArray(acct.warnings) && acct.warnings.length ? ` Note: ${acct.warnings[0]}` : "";
-    el("auditStatus").textContent = `Loaded ${acct.username} (${snap.windowLabel}, as of ${snap.asOfDate}).${warnSuffix}`;
+    el("auditStatus").textContent = `Loaded ${acct.username} (${snap.windowLabel || "all time through 2026-12-22"})`;
     el("auditStatus").className = "status-msg";
     renderAuditResults();
   }
