@@ -338,14 +338,14 @@
   <main class="container">
     <!-- VIEW 1: OPPONENT BAN AUDIT -->
     <section class="view-panel active" id="view-audit" role="tabpanel" aria-labelledby="tab-audit">
-      <div class="page-header board-motif-hero">
-        <div class="board-coords" aria-hidden="true"><span>a8</span><span>h8</span></div>
+      <div class="page-header ed-hero-header">
         <div>
-          <h1>Have you played against a <span class="cm-hl">cheater</span>?</h1>
-          <p>Scan your recent Chess.com or Lichess games for closed opponents, separate fair-play bans from other closures, and measure rating points lost against your usual score.</p>
+          <div class="cm-eyebrow mono ed-stagger">FORENSIC ACCOUNT SCAN &middot; CHESS.COM &amp; LICHESS</div>
+          <h1 class="ed-stagger">Have you played against a <span class="cm-hl">cheater</span>?</h1>
+          <p class="ed-stagger">Scan your recent Chess.com or Lichess games for closed opponents, separate fair-play bans from other closures, and measure rating points lost against your usual score.</p>
         </div>
-        <div class="header-actions-group">
-          <button type="button" class="btn btn-ghost" id="loadSampleAuditBtn">
+        <div class="header-actions-group ed-stagger">
+          <button type="button" class="btn btn-ghost btn-magnetic" id="loadSampleAuditBtn">
             <svg class="ui-icon" width="15" height="15" aria-hidden="true"><use href="#sprite-scan-radar"/></svg>
             Try Sample Audit
           </button>
@@ -378,7 +378,7 @@
               </div>
               <span class="field-helper">Shorter is faster.</span>
             </div>
-            <button type="submit" class="btn btn-primary" id="startScanBtn">
+            <button type="submit" class="btn btn-primary btn-magnetic" id="startScanBtn">
               <svg class="ui-icon" width="15" height="15" aria-hidden="true"><use href="#sprite-search-square"/></svg>
               Scan Games
             </button>
@@ -557,9 +557,9 @@
             </div>
           </div>
           <div class="wdl-legend">
-            <span class="legend-item"><span class="legend-swatch" style="background:var(--accent);"></span>Wins</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:var(--ed-bar-common);"></span>Wins</span>
             <span class="legend-item"><span class="legend-swatch" style="background:var(--neutral-bar);"></span>Draws</span>
-            <span class="legend-item"><span class="legend-swatch" style="background:var(--danger);"></span>Losses</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:var(--signal);"></span>Losses</span>
           </div>
           <div class="wdl-rows" id="wdlBars"></div>
           <div class="signals-strip" id="behavioralSignalsStrip"></div>
@@ -648,10 +648,11 @@
 
     <!-- VIEW 2: GAME ANALYZER -->
     <section class="view-panel" id="view-analyzer" role="tabpanel" aria-labelledby="tab-analyzer">
-      <div class="page-header">
+      <div class="page-header ed-hero-header">
         <div>
-          <h1>Game Analyzer</h1>
-          <p>Inspect any PGN with an interactive Engine Match Timeline colored by human move rarity at the player's rating band, never painting every top move red.</p>
+          <div class="cm-eyebrow mono ed-stagger">ENGINE MATCH TIMELINE &middot; HUMAN RARITY MODEL</div>
+          <h1 class="ed-stagger">Game Analyzer</h1>
+          <p class="ed-stagger">Inspect any PGN with an interactive Engine Match Timeline colored by human move rarity at the player's rating band, never painting every top move red.</p>
         </div>
       </div>
 
@@ -703,7 +704,7 @@
           <span class="status-msg" id="analyzerStatus" style="margin:0;"></span>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-ghost" id="loadDemoGameBtn">Load Showcase Example</button>
-            <button type="button" class="btn btn-primary" id="analyzeGameBtn">
+            <button type="button" class="btn btn-primary btn-magnetic" id="analyzeGameBtn">
               <svg class="ui-icon" width="15" height="15" aria-hidden="true"><use href="#sprite-scan-radar"/></svg>
               Analyze Game
             </button>
@@ -747,9 +748,9 @@
               <p class="panel-sub">Bar height reflects engine closeness (0-100). Color reflects human move rarity at this rating band. Click any bar to inspect.</p>
             </div>
             <div class="timeline-legend">
-              <span class="legend-item"><span class="legend-swatch" style="background:var(--accent);"></span>Common</span>
-              <span class="legend-item"><span class="legend-swatch" style="background:var(--warn);"></span>Plausible</span>
-              <span class="legend-item"><span class="legend-swatch" style="background:var(--danger);"></span>Uncommon</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:var(--ed-bar-common);"></span>Common</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:var(--amber-body);"></span>Plausible</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:var(--signal);"></span>Uncommon</span>
               <span class="legend-item"><span class="legend-swatch" style="background:var(--neutral-bar);"></span>Not scored</span>
             </div>
           </div>
@@ -894,12 +895,13 @@
 
     <!-- VIEW 4: HALL OF SHAME -->
     <section class="view-panel" id="view-hallofshame" role="tabpanel" aria-labelledby="tab-hallofshame">
-      <div class="page-header">
+      <div class="page-header ed-hero-header">
         <div>
-          <h1>Hall of Shame</h1>
-          <p>Documented historical and modern chess cheating cases backed by official rulings, platform bans, or confessions.</p>
+          <div class="cm-eyebrow mono ed-stagger">ARCHIVAL CASE LEDGER &middot; 1770 TO PRESENT</div>
+          <h1 class="ed-stagger">Hall of Shame</h1>
+          <p class="ed-stagger">Documented historical and modern chess cheating cases backed by official rulings, platform bans, or confessions.</p>
         </div>
-        <span class="badge badge-neutral mono" id="hosMatchCount">10 cases</span>
+        <span class="badge badge-neutral mono ed-stagger" id="hosMatchCount">10 cases</span>
       </div>
 
       <div class="caveat-strip hos-rules-banner" role="note">
@@ -957,10 +959,11 @@
 
     <!-- VIEW 5: FORENSIC SHOWCASE GALLERY -->
     <section class="view-panel" id="view-showcase" role="tabpanel" aria-labelledby="tab-showcase">
-      <div class="page-header">
+      <div class="page-header ed-hero-header">
         <div>
-          <h1>Forensic Showcase Gallery</h1>
-          <p>Explore three precomputed game profiles and the current live repository benchmark (n=80 matched cohort) with zero installation or Stockfish required.</p>
+          <div class="cm-eyebrow mono ed-stagger">PRECOMPUTED PROFILES &middot; N=80 BALANCED COHORT</div>
+          <h1 class="ed-stagger">Forensic Showcase Gallery</h1>
+          <p class="ed-stagger">Explore three precomputed game profiles and the current live repository benchmark (n=80 matched cohort) with zero installation or Stockfish required.</p>
         </div>
       </div>
 
@@ -996,8 +999,8 @@
         <div class="weights-head">
           <h3 class="field-label" style="margin:0;">Standardized Logistic Regression Weights</h3>
           <div class="weights-legend">
-            <span class="legend-item"><span class="legend-swatch" style="background:var(--accent);"></span>Lowers prob</span>
-            <span class="legend-item"><span class="legend-swatch" style="background:var(--danger);"></span>Raises prob</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:var(--ed-bar-common);"></span>Lowers prob</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:var(--signal);"></span>Raises prob</span>
           </div>
         </div>
         <div class="weights-grid" id="lrWeightsChart"></div>

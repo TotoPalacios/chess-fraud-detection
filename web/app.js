@@ -1067,9 +1067,9 @@
   }
 
   function rarityColorVar(rarity) {
-    if (rarity === "Common") return "var(--accent)";
-    if (rarity === "Plausible") return "var(--warn)";
-    if (rarity === "Uncommon") return "var(--danger)";
+    if (rarity === "Common") return "var(--ed-bar-common)";
+    if (rarity === "Plausible") return "var(--amber-body)";
+    if (rarity === "Uncommon") return "var(--signal)";
     return "var(--neutral-bar)";
   }
 
@@ -1079,16 +1079,16 @@
     const circ = 2 * Math.PI * r;
     const pct = scorePct === null || scorePct === undefined ? 0 : Math.max(0, Math.min(100, scorePct));
     const offset = circ - (pct / 100) * circ;
-    const stroke = tier === "High" ? "var(--danger)" : tier === "Elevated" ? "var(--warn)" : tier === "Low" ? "var(--accent)" : "var(--neutral-bar)";
+    const stroke = tier === "High" ? "var(--signal)" : tier === "Elevated" ? "var(--amber-body)" : tier === "Low" ? "var(--ed-bar-common)" : "var(--neutral-bar)";
     const label = scorePct === null || scorePct === undefined ? "N/A" : `${pct.toFixed(0)}%`;
 
     svg.innerHTML = `
-      <circle cx="66" cy="66" r="${r}" fill="none" stroke="var(--bg-subtle)" stroke-width="10"/>
-      <circle cx="66" cy="66" r="${r}" fill="none" stroke="${stroke}" stroke-width="10"
+      <circle cx="66" cy="66" r="${r}" fill="none" stroke="var(--border)" stroke-width="6"/>
+      <circle cx="66" cy="66" r="${r}" fill="none" stroke="${stroke}" stroke-width="6"
         stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
         transform="rotate(-90 66 66)"/>
-      <text x="66" y="64" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="26" font-weight="700">${escapeHtml(label)}</text>
-      <text x="66" y="84" text-anchor="middle" fill="var(--text-muted)" font-family="var(--font-sans)" font-size="11">${scorePct === null ? "No engine" : "Suspicion"}</text>
+      <text x="66" y="65" text-anchor="middle" fill="var(--text)" font-family="var(--font-serif)" font-size="30" font-weight="700">${escapeHtml(label)}</text>
+      <text x="66" y="85" text-anchor="middle" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="9.5" letter-spacing="1.2">${scorePct === null ? "NO ENGINE" : "SUSPICION"}</text>
     `;
 
     const badge = el("suspicionTierBadge");
@@ -2505,7 +2505,7 @@
             <div class="weight-zero"></div>
             <div class="weight-bar ${isPos ? "pos" : "neg"}" style="left:${leftPct.toFixed(1)}%;width:${widthPct.toFixed(1)}%;"></div>
           </div>
-          <span class="mono" style="text-align:right;font-size:0.8rem;color:${isPos ? "var(--danger)" : "var(--accent)"};">${isPos ? "+" : ""}${w.weight.toFixed(4)}</span>
+          <span class="mono" style="text-align:right;font-size:0.8rem;color:${isPos ? "var(--signal)" : "var(--text-secondary)"};">${isPos ? "+" : ""}${w.weight.toFixed(4)}</span>
         </div>
       `;
     }).join("");
