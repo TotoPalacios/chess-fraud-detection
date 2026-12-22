@@ -426,6 +426,62 @@
 
     const countriesById = new Map(countries.map((f) => [f.id, f]));
 
+    function drawArgentineTerritory(pal, byId) {
+      const CELESTE = "#74ACDF";
+      const CELESTE_STROKE = "rgba(42, 92, 140, 0.55)";
+
+      ctx.save();
+      ctx.fillStyle = CELESTE;
+      ctx.strokeStyle = CELESTE_STROKE;
+      ctx.lineWidth = 0.75;
+
+      // Mainland Argentina + Tierra del Fuego (032) and Malvinas Islands (238)
+      for (const id of ["032", "238"]) {
+        const feat = byId.get(id);
+        if (!feat) continue;
+        ctx.beginPath();
+        for (const r of feat.rings) traceRing(r);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // South Georgia and South Sandwich Islands (omitted at 110m scale; render compact geo shapes)
+      const islandPolys = [
+        [[-38.0, -54.0], [-36.0, -54.1], [-35.8, -54.8], [-37.6, -54.6]],
+        [[-27.8, -56.3], [-26.2, -57.1], [-26.4, -59.4], [-27.6, -58.8]]
+      ];
+      for (const poly of islandPolys) {
+        const vis = poly.some(([lon, lat]) => projectPoint(lon, lat, 1).cosC >= 0);
+        if (!vis) continue;
+        ctx.beginPath();
+        traceRing(poly);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Argentine Antarctic sector (74W to 25W, south of 60S) clipped strictly to Antarctica landmass (010)
+      const antFeat = byId.get("010");
+      if (antFeat) {
+        ctx.save();
+        ctx.beginPath();
+        for (const r of antFeat.rings) traceRing(r);
+        ctx.clip();
+
+        const sectorRing = [];
+        for (let lon = -74; lon <= -25; lon += 2) sectorRing.push([lon, -60]);
+        for (let lat = -60; lat >= -90; lat -= 2) sectorRing.push([-25, lat]);
+        for (let lat = -90; lat <= -60; lat += 2) sectorRing.push([-74, lat]);
+
+        ctx.beginPath();
+        traceRing(sectorRing);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+
     function draw() {
       const pal = readPalette();
       const { cx, cy, R } = getSphereMetrics();
@@ -458,6 +514,9 @@
         ctx.fill();
         ctx.stroke();
       }
+
+      // Argentine territory in solid celeste (#74ACDF)
+      drawArgentineTerritory(pal, countriesById);
 
       // Crossfading previous & destination country highlights
       if (prevEntry && prevEntry !== activeEntry) {
