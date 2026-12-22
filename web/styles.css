@@ -3336,13 +3336,109 @@ body.is-cheatmeter-view .container {
 }
 
 .cm-pair-39-right {
+  position: relative;
+  height: 100%;
   border-top: 0;
-  border-left: 1px solid var(--border);
-  padding-left: clamp(24px, 3vw, 48px);
+  border-left: 0;
+  padding-left: clamp(28px, 3.4vw, 56px);
   padding-block: clamp(36px, 5vh, 60px);
+  display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: stretch;
   justify-content: space-between;
+  gap: 20px;
+}
+
+.cm-pair-39-right::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 14%;
+  bottom: 14%;
+  width: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
+
+.cm-exposure-center {
+  margin: auto 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 20px;
+}
+
+.cm-ring-gauge-wrap {
+  position: relative;
+  width: clamp(188px, 15vw, 224px);
+  height: clamp(188px, 15vw, 224px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cm-ring-svg-lg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.cm-ring-track-lg {
+  stroke-width: 14;
+  stroke: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="light"] .cm-ring-track-lg {
+  stroke: rgba(18, 19, 21, 0.10);
+}
+
+.cm-ring-arc-lg {
+  stroke: url(#cmExposureGrad);
+  stroke-width: 14;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 18px rgba(239, 68, 68, 0.34));
+}
+
+[data-theme="light"] .cm-ring-arc-lg {
+  filter: drop-shadow(0 0 12px rgba(185, 28, 28, 0.22));
+}
+
+.cm-ring-center-num {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-serif);
+  font-size: clamp(44px, 3.6vw, 56px);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  pointer-events: none;
+}
+
+.cm-ring-copy-center {
+  max-width: 30ch;
+}
+
+.cm-ring-copy-center .cm-ring-desc {
+  margin: 0 0 8px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.cm-ring-copy-center .cm-ring-desc strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.cm-pair-39-foot {
+  align-self: flex-start;
 }
 
 .cm-serif-ratio.cm-ratio-compact {

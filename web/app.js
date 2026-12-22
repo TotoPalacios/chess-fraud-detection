@@ -1899,7 +1899,7 @@
     }
 
     // Band A: Full-Row 01 Sculpted 38-Pawn Matrix + Paired Exposure & Non-Fair-Play Row
-    const r = 48;
+    const r = 86;
     const circ = 2 * Math.PI * r;
     const pct = Math.max(0, Math.min(100, Number(cb.playersFacedBannedPct) || 0));
     const offset = circ - (pct / 100) * circ;
@@ -1965,24 +1965,32 @@
         </div>
 
         <div class="cm-exposure-strip cm-pair-39-right">
-          <div>
-            <div class="cm-eyebrow mono">EXPOSURE RATE</div>
-            <div class="cm-ring-block" style="margin-top:18px;">
-              <svg class="cm-ring-svg" viewBox="0 0 114 114" role="img" aria-label="${pct}% of players faced at least one opponent later banned for fair play violations">
-                <circle class="cm-ring-track" cx="57" cy="57" r="${r}"/>
-                <circle id="cmDonutArc" class="cm-ring-arc" cx="57" cy="57" r="${r}"
+          <div class="cm-eyebrow mono">EXPOSURE RATE</div>
+          <div class="cm-exposure-center">
+            <div class="cm-ring-gauge-wrap">
+              <svg class="cm-ring-svg cm-ring-svg-lg" viewBox="0 0 220 220" role="img" aria-label="${pct}% of players faced at least one opponent later banned for fair play violations">
+                <defs>
+                  <linearGradient id="cmExposureGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#DC2626"/>
+                    <stop offset="55%" stop-color="#EF4444"/>
+                    <stop offset="100%" stop-color="#FF7B6B"/>
+                  </linearGradient>
+                </defs>
+                <circle class="cm-ring-track cm-ring-track-lg" cx="110" cy="110" r="${r}"/>
+                <circle id="cmDonutArc" class="cm-ring-arc cm-ring-arc-lg" cx="110" cy="110" r="${r}"
+                  stroke="url(#cmExposureGrad)"
                   stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
                   data-circ="${circ.toFixed(1)}" data-target-offset="${offset.toFixed(1)}"
-                  transform="rotate(-90 57 57)"/>
+                  transform="rotate(-90 110 110)"/>
               </svg>
-              <div class="cm-ring-copy">
-                <div class="cm-serif-pct">${pct}%</div>
-                <p class="cm-ring-desc">of players faced at least one opponent later banned for fair play violations</p>
-                <div class="cm-stat-meta">${cb.players.toLocaleString("en-US")} checked player histories</div>
-              </div>
+              <div class="cm-ring-center-num" aria-hidden="true">${pct}%</div>
+            </div>
+            <div class="cm-ring-copy-center">
+              <p class="cm-ring-desc">of players faced <strong>at least one opponent later banned</strong> for fair play violations</p>
+              <div class="cm-stat-meta">${cb.players.toLocaleString("en-US")} checked player histories</div>
             </div>
           </div>
-          <div class="cm-stat-meta">${escapeHtml(cb.label)} &middot; Updated ${escapeHtml(cb.updated)}</div>
+          <div class="cm-stat-meta cm-pair-39-foot">${escapeHtml(cb.label)} &middot; Updated ${escapeHtml(cb.updated)}</div>
         </div>
       </div>
     `;
