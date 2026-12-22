@@ -55,6 +55,11 @@
   --crimson-floor: rgba(255, 59, 71, 0.48);
   --bg-tooltip: rgba(12, 14, 17, 0.94);
 
+  /* Warm Amber Gold Accent (#F6B40E) for 1 in 39 */
+  --amber-body: #F6B40E;
+  --amber-glow: rgba(246, 180, 14, 0.34);
+  --amber-floor: rgba(246, 180, 14, 0.46);
+
   --radius-sm: 4px;
   --radius-md: 8px;
   --radius-lg: 8px;
@@ -110,6 +115,11 @@
   --crimson-spec: #FF525E;
   --crimson-floor: rgba(200, 30, 43, 0.34);
   --bg-tooltip: rgba(255, 254, 251, 0.96);
+
+  /* Warm Amber Gold Accent on Archival Paper */
+  --amber-body: #D99506;
+  --amber-glow: rgba(217, 149, 6, 0.26);
+  --amber-floor: rgba(217, 149, 6, 0.34);
 
   --shadow-sm: 0 1px 2px rgba(20, 19, 17, 0.06);
   --shadow-md: 0 8px 24px rgba(20, 19, 17, 0.08);
@@ -3314,8 +3324,138 @@ body.is-cheatmeter-view .container {
 }
 
 .cm-row-01 {
-  padding: 64px 0 56px;
+  padding-block: clamp(36px, 5vh, 60px);
   scroll-margin-top: 84px;
+}
+
+/* Compact 1-in-39 Amber Gold Section (3 equal rows of 13) */
+.cm-row-39 {
+  padding-block: clamp(36px, 5vh, 60px);
+  border-top: 1px solid var(--border);
+  scroll-margin-top: 84px;
+}
+
+.cm-row-39 .cm-serif-ratio .cm-ratio-one {
+  color: var(--amber-body);
+}
+
+.cm-eyebrow-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cm-info-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.cm-info-btn {
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 180ms ease, color 180ms ease;
+}
+
+.cm-info-btn:hover,
+.cm-info-btn[aria-expanded="true"] {
+  border-color: var(--amber-body);
+  color: var(--amber-body);
+}
+
+.cm-info-popover {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 10px);
+  width: min(320px, 80vw);
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-tooltip);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.44);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  z-index: 200;
+  opacity: 0;
+  transform: translateY(-6px);
+  pointer-events: none;
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.cm-info-popover.is-open {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.cm-info-popover strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.cm-pawn-matrix-39 {
+  display: grid;
+  grid-template-columns: repeat(13, minmax(40px, 1fr));
+  column-gap: clamp(4px, 0.7vw, 14px);
+  row-gap: clamp(12px, 1.8vw, 22px);
+  align-items: end;
+}
+
+.cm-pawn-matrix-39 .cm-pawn-svg {
+  max-width: 96px;
+}
+
+.anomaly-amber-layer {
+  opacity: 0;
+  will-change: opacity;
+}
+
+.cm-row-39 .anomaly-aura {
+  background: radial-gradient(circle, var(--amber-glow) 0%, transparent 66%);
+}
+
+.cm-row-39 .anomaly-floor {
+  background: radial-gradient(ellipse at center, var(--amber-floor) 0%, transparent 72%);
+}
+
+@keyframes cmAmberBreath {
+  0%, 100% { filter: brightness(1) drop-shadow(0 0 8px rgba(246, 180, 14, 0.28)); }
+  50% { filter: brightness(1.14) drop-shadow(0 0 18px rgba(246, 180, 14, 0.50)); }
+}
+
+.cm-row-39 .cm-pawn-slot.is-anomaly.is-breathing .cm-pawn-svg {
+  animation: cmAmberBreath 3.6s ease-in-out infinite;
+}
+
+.pawn-tooltip .tt-amber {
+  color: var(--amber-body);
+}
+
+.cm-exposure-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 28px;
+  padding-block: clamp(28px, 4vh, 42px);
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
 }
 
 .cm-row-01-head {

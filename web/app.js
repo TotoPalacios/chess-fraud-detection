@@ -1482,9 +1482,9 @@
         pawnMatrix.classList.add("is-hovering");
         slot.classList.add("is-hovered");
         if (i === anomalyIndex) {
-          pawnTooltip.innerHTML = `<span class="tt-red">Anomaly</span> &middot; 1 in ${TOTAL} banned for fair play (${cb.avgPct}% avg)`;
+          pawnTooltip.innerHTML = `<span class="tt-red">Fair Play Ban</span> &middot; 1 in ${TOTAL} opponents (${cb.avgPct}% avg)`;
         } else {
-          pawnTooltip.textContent = `Opponent ${String(i + 1).padStart(2, "0")} of ${TOTAL} \u00B7 No ban recorded`;
+          pawnTooltip.textContent = "No fair play ban recorded";
         }
         const rect = slot.getBoundingClientRect();
         pawnTooltip.style.left = `${e && e.clientX ? e.clientX : rect.left + rect.width / 2}px`;
@@ -1651,6 +1651,279 @@
     }
   }
 
+  function initSculptedPawnMatrix39(cb) {
+    const section = el("cmRow39");
+    const pawnMatrix = el("cmPawnMatrix39");
+    const btnScroll = el("cm39BtnScroll");
+    const btnWave = el("cm39BtnWave");
+    const switchThumb = el("cm39Thumb");
+    const infoBtn = el("cm39InfoBtn");
+    const infoPopover = el("cm39InfoPopover");
+    const pawnTooltip = el("pawnTooltip");
+    if (!section || !pawnMatrix || !btnScroll || !btnWave || !switchThumb) return;
+
+    const TOTAL = cb.otherClosureDenominator || 39;
+    const COLS = 13;
+    const ROWS = 3;
+    const ANOMALY_INDEX = 18;
+    const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const svgNS = "http://www.w3.org/2000/svg";
+    const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+    const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+    const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+    const pawnNodes = [];
+    for (let i = 0; i < TOTAL; i++) {
+      const row = Math.floor(i / COLS);
+      const col = i % COLS;
+      const isAnom = i === ANOMALY_INDEX;
+
+      const slot = document.createElement("div");
+      slot.className = isAnom ? "cm-pawn-slot is-anomaly" : "cm-pawn-slot";
+      slot.setAttribute("role", "listitem");
+      slot.setAttribute("tabindex", "0");
+      slot.setAttribute(
+        "aria-label",
+        isAnom
+          ? `1 in ${TOTAL} opponents had their account closed for another reason`
+          : "No non-fair-play closure recorded"
+      );
+
+      const aura = document.createElement("div");
+      aura.className = "anomaly-aura";
+      slot.appendChild(aura);
+
+      const floor = document.createElement("div");
+      floor.className = "anomaly-floor";
+      slot.appendChild(floor);
+
+      const svg = document.createElementNS(svgNS, "svg");
+      svg.setAttribute("viewBox", "0 0 68 102");
+      svg.setAttribute("class", "cm-pawn-svg");
+      svg.setAttribute("aria-hidden", "true");
+
+      const darkUse = document.createElementNS(svgNS, "use");
+      darkUse.setAttribute("href", "#pawn-sculpture-dark");
+      svg.appendChild(darkUse);
+
+      const bounceRect = document.createElementNS(svgNS, "rect");
+      bounceRect.setAttribute("x", "0");
+      bounceRect.setAttribute("y", "0");
+      bounceRect.setAttribute("width", "68");
+      bounceRect.setAttribute("height", "102");
+      bounceRect.setAttribute("clip-path", "url(#pawn-clip)");
+      bounceRect.setAttribute("class", "bounce-overlay");
+      svg.appendChild(bounceRect);
+
+      const amberUse = document.createElementNS(svgNS, "use");
+      amberUse.setAttribute("href", "#pawn-sculpture-amber");
+      amberUse.setAttribute("class", "anomaly-amber-layer");
+      svg.appendChild(amberUse);
+
+      slot.appendChild(svg);
+
+      let bounceDir = null;
+      if (i === ANOMALY_INDEX - 1) bounceDir = "right";
+      else if (i === ANOMALY_INDEX + 1) bounceDir = "left";
+      else if (i === ANOMALY_INDEX - COLS) bounceDir = "bottom";
+      if (bounceDir === "right") bounceRect.setAttribute("fill", "url(#g-bounce-amber-right)");
+      else if (bounceDir === "left") bounceRect.setAttribute("fill", "url(#g-bounce-amber-left)");
+      else if (bounceDir === "bottom") bounceRect.setAttribute("fill", "url(#g-bounce-amber-bottom)");
+      else bounceRect.style.opacity = "0";
+
+      const showTooltip = (e) => {
+        if (!pawnTooltip) return;
+        pawnMatrix.classList.add("is-hovering");
+        slot.classList.add("is-hovered");
+        if (isAnom) {
+          pawnTooltip.innerHTML = `<span class="tt-amber">Closed (Other Reason)</span> &middot; 1 in ${TOTAL} opponents`;
+        } else {
+          pawnTooltip.textContent = "No non-fair-play closure recorded";
+        }
+        const rect = slot.getBoundingClientRect();
+        pawnTooltip.style.left = `${e && e.clientX ? e.clientX : rect.left + rect.width / 2}px`;
+        pawnTooltip.style.top = `${e && e.clientY ? e.clientY - 8 : rect.top}px`;
+        pawnTooltip.classList.add("is-visible");
+        pawnTooltip.setAttribute("aria-hidden", "false");
+      };
+      const moveTooltip = (e) => {
+        if (!pawnTooltip || !pawnTooltip.classList.contains("is-visible")) return;
+        pawnTooltip.style.left = `${e.clientX}px`;
+        pawnTooltip.style.top = `${e.clientY - 8}px`;
+      };
+      const hideTooltip = () => {
+        pawnMatrix.classList.remove("is-hovering");
+        slot.classList.remove("is-hovered");
+        if (pawnTooltip) {
+          pawnTooltip.classList.remove("is-visible");
+          pawnTooltip.setAttribute("aria-hidden", "true");
+        }
+      };
+
+      slot.addEventListener("mouseenter", showTooltip);
+      slot.addEventListener("mousemove", moveTooltip);
+      slot.addEventListener("mouseleave", hideTooltip);
+      slot.addEventListener("focus", () => showTooltip(null));
+      slot.addEventListener("blur", hideTooltip);
+
+      pawnNodes.push({ row, col, isAnom, slot, aura, floor, amberUse, bounceRect, bounceDir });
+      pawnMatrix.appendChild(slot);
+    }
+
+    // Interactive Info Popover
+    if (infoBtn && infoPopover) {
+      const setPopoverOpen = (open) => {
+        infoBtn.setAttribute("aria-expanded", String(open));
+        infoPopover.classList.toggle("is-open", open);
+      };
+      infoBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setPopoverOpen(!infoPopover.classList.contains("is-open"));
+      });
+      document.addEventListener("click", (e) => {
+        if (!infoPopover.contains(e.target) && e.target !== infoBtn) setPopoverOpen(false);
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") setPopoverOpen(false);
+      });
+    }
+
+    let isWaveMode = false;
+    let isReplaying = false;
+    let replayStart = 0;
+    let currentProgress = reducedMotion ? 1 : 0;
+    let rafId = 0;
+    const REPLAY_DURATION = 2200;
+
+    function updateThumb() {
+      const activeBtn = isWaveMode ? btnWave : btnScroll;
+      switchThumb.style.width = `${activeBtn.offsetWidth}px`;
+      switchThumb.style.transform = `translateX(${activeBtn.offsetLeft - 3}px)`;
+    }
+
+    function getCompactScrollProgress() {
+      // Completes smoothly across ~34vh of scroll travel as the block enters viewport
+      const rect = section.getBoundingClientRect();
+      const startY = window.innerHeight * 0.90;
+      const endY = window.innerHeight * 0.34;
+      return clamp((startY - rect.top) / Math.max(1, startY - endY), 0, 1);
+    }
+
+    function renderState(p) {
+      const anomT = easeOutCubic(clamp((p - 0.56) / 0.32, 0, 1));
+      for (let i = 0; i < pawnNodes.length; i++) {
+        const item = pawnNodes[i];
+        const staggerOffset = (item.row / ROWS) * 0.18 + (item.col / COLS) * 0.22;
+        const waveEased = easeOutCubic(clamp((p - (0.06 + staggerOffset)) / 0.26, 0, 1));
+        const baseOpacity = 0.25 + waveEased * 0.75;
+        const baseScale = 0.93 + waveEased * 0.07;
+        let ty = (1 - waveEased) * 20;
+
+        if (item.isAnom) {
+          ty -= anomT * 9;
+          item.slot.style.opacity = baseOpacity.toFixed(3);
+          item.slot.style.transform = `translate3d(0, ${ty.toFixed(2)}px, 0) scale(${(baseScale + anomT * 0.04).toFixed(3)})`;
+          item.amberUse.style.opacity = anomT.toFixed(3);
+          item.aura.style.opacity = (anomT * 0.95).toFixed(3);
+          item.aura.style.transform = `translate(-50%, -50%) scale(${(0.75 + anomT * 0.35).toFixed(3)})`;
+          item.floor.style.opacity = anomT.toFixed(3);
+          item.slot.classList.toggle("is-breathing", p >= 0.90);
+        } else {
+          item.slot.style.opacity = baseOpacity.toFixed(3);
+          item.slot.style.transform = `translate3d(0, ${ty.toFixed(2)}px, 0) scale(${baseScale.toFixed(3)})`;
+          item.amberUse.style.opacity = "0";
+          item.aura.style.opacity = "0";
+          item.floor.style.opacity = "0";
+          item.bounceRect.style.opacity = item.bounceDir ? (anomT * 0.85).toFixed(3) : "0";
+        }
+      }
+    }
+
+    function tick(now) {
+      if (reducedMotion) {
+        renderState(1);
+        rafId = 0;
+        return;
+      }
+      if (isReplaying) {
+        if (!replayStart) replayStart = now;
+        const rawT = clamp((now - replayStart) / REPLAY_DURATION, 0, 1);
+        currentProgress = easeInOutCubic(rawT);
+        renderState(currentProgress);
+        if (rawT < 1) {
+          rafId = requestAnimationFrame(tick);
+        } else {
+          isReplaying = false;
+          replayStart = 0;
+          rafId = 0;
+        }
+        return;
+      }
+      const target = getCompactScrollProgress();
+      currentProgress += (target - currentProgress) * 0.12;
+      if (Math.abs(target - currentProgress) < 0.002) {
+        currentProgress = target;
+        renderState(currentProgress);
+        rafId = 0;
+        return;
+      }
+      renderState(currentProgress);
+      rafId = requestAnimationFrame(tick);
+    }
+
+    function scheduleTick() {
+      if (!rafId && !reducedMotion) rafId = requestAnimationFrame(tick);
+    }
+
+    btnScroll.addEventListener("click", () => {
+      isWaveMode = false;
+      isReplaying = false;
+      btnScroll.setAttribute("aria-pressed", "true");
+      btnWave.setAttribute("aria-pressed", "false");
+      updateThumb();
+      scheduleTick();
+    });
+
+    btnWave.addEventListener("click", () => {
+      isWaveMode = true;
+      btnScroll.setAttribute("aria-pressed", "false");
+      btnWave.setAttribute("aria-pressed", "true");
+      updateThumb();
+      if (reducedMotion) {
+        renderState(1);
+        return;
+      }
+      isReplaying = true;
+      replayStart = 0;
+      currentProgress = 0;
+      scheduleTick();
+    });
+
+    window.addEventListener("scroll", () => {
+      if (state.view !== "cheatmeter") return;
+      if (isReplaying && Math.abs(getCompactScrollProgress() - currentProgress) > 0.18) {
+        isReplaying = false;
+        replayStart = 0;
+        isWaveMode = false;
+        btnScroll.setAttribute("aria-pressed", "true");
+        btnWave.setAttribute("aria-pressed", "false");
+        updateThumb();
+      }
+      scheduleTick();
+    }, { passive: true });
+
+    window.addEventListener("resize", () => {
+      updateThumb();
+      renderState(currentProgress);
+    }, { passive: true });
+
+    requestAnimationFrame(() => {
+      updateThumb();
+      currentProgress = reducedMotion ? 1 : getCompactScrollProgress();
+      renderState(currentProgress);
+    });
+  }
+
   function renderCheatMeter() {
     const fp = window.FAIRPLAY_DATA;
     if (!fp) return;
@@ -1703,10 +1976,10 @@
         </div>
       </div>
 
-      <div class="cm-row-02-pair">
-        <div class="cm-pair-left">
+      <div class="cm-exposure-strip">
+        <div>
           <div class="cm-eyebrow mono">EXPOSURE RATE</div>
-          <div class="cm-ring-block" style="margin-top:6px;">
+          <div class="cm-ring-block" style="margin-top:10px;">
             <svg class="cm-ring-svg" viewBox="0 0 114 114" role="img" aria-label="${pct}% of players faced at least one opponent later banned for fair play violations">
               <circle class="cm-ring-track" cx="57" cy="57" r="${r}"/>
               <circle id="cmDonutArc" class="cm-ring-arc" cx="57" cy="57" r="${r}"
@@ -1721,17 +1994,50 @@
             </div>
           </div>
         </div>
+        <div class="cm-stat-meta">${escapeHtml(cb.label)} &middot; Updated ${escapeHtml(cb.updated)}</div>
+      </div>
 
-        <div class="cm-pair-right">
-          <div class="cm-eyebrow mono">02 &middot; NON-FAIR-PLAY CLOSURES</div>
-          <div class="cm-serif-ratio">1 in ${denomOther}</div>
-          <p class="cm-stat-caption">opponents had their account closed for another reason</p>
-          <div class="cm-stat-meta">${cb.checks.toLocaleString("en-US")} checks &middot; ${escapeHtml(cb.gamesLabel)} games &middot; ${escapeHtml(cb.opponentsLabel)} opponents</div>
+      <div class="cm-row-39" id="cmRow39">
+        <div class="cm-row-01-head">
+          <div class="cm-row-01-title-group">
+            <div class="cm-eyebrow-row">
+              <span class="cm-eyebrow mono">02 &middot; NON-FAIR-PLAY CLOSURES &middot; OTHER REASONS</span>
+              <div class="cm-info-wrap">
+                <button type="button" class="cm-info-btn" id="cm39InfoBtn" aria-label="About non-fair-play closures" aria-expanded="false" aria-controls="cm39InfoPopover">i</button>
+                <div class="cm-info-popover" id="cm39InfoPopover" role="dialog" aria-label="Methodology note">
+                  <strong>Non-Fair-Play Closures</strong> cover accounts closed for reasons separate from cheating or fair play bans, such as self-closure, Terms of Service violations, or abuse.
+                </div>
+              </div>
+            </div>
+            <div class="cm-row-01-line">
+              <div class="cm-serif-ratio"><span class="cm-ratio-one">1</span> in ${denomOther}</div>
+              <p class="cm-stat-caption">opponents had their account closed for another reason</p>
+            </div>
+          </div>
+          <div class="cm-row-01-controls">
+            <div class="cm-layout-switch" role="group" aria-label="Animation playback mode">
+              <div class="cm-switch-thumb" id="cm39Thumb" aria-hidden="true"></div>
+              <button type="button" class="cm-switch-btn" id="cm39BtnScroll" aria-pressed="true">Scroll Scrub</button>
+              <button type="button" class="cm-switch-btn" id="cm39BtnWave" aria-pressed="false">Wave Replay</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="cm-matrix-viewport" style="padding-bottom:16px;">
+          <div class="cm-matrix-stage">
+            <div class="cm-pawn-matrix-39" id="cmPawnMatrix39" role="list" aria-label="${denomOther} sculpted chess pawns arranged in 3 rows of 13, 1 highlighted in amber gold"></div>
+          </div>
+        </div>
+
+        <div class="cm-row-01-meta">
+          <span>${cb.checks.toLocaleString("en-US")} checks &middot; ${escapeHtml(cb.gamesLabel)} games &middot; ${escapeHtml(cb.opponentsLabel)} opponents</span>
+          <span>Non-fair-play account closures</span>
         </div>
       </div>
     `;
 
     initSculptedPawnMatrix(cb);
+    initSculptedPawnMatrix39(cb);
 
     // Band B: Official Platform Evidence (3-column hairline strip)
     const officialCells = [
