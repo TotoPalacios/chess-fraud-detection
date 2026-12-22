@@ -6,10 +6,15 @@
   <title>FairPlay Studio | Chess Ban Audit &amp; Engine Match Timeline</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <div class="ambient-wash" aria-hidden="true"></div>
+  <svg class="film-grain" aria-hidden="true" focusable="false">
+    <filter id="fpFilmGrain"><feTurbulence type="fractalNoise" baseFrequency="0.82" numOctaves="3" stitchTiles="stitch"/></filter>
+    <rect width="100%" height="100%" filter="url(#fpFilmGrain)"/>
+  </svg>
   <!-- Unified Inline SVG Sprite Sheet (zero external assets, offline file:// safe) -->
   <svg aria-hidden="true" focusable="false" style="position:absolute;width:0;height:0;overflow:hidden">
     <defs>
@@ -139,22 +144,23 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <svg class="brand-mark" width="28" height="28" aria-hidden="true"><use href="#sprite-brand"/></svg>
-        <span class="brand-name">FairPlay Studio</span>
+        <svg class="brand-mark" width="20" height="24" aria-hidden="true"><use href="#sprite-knight"/></svg>
+        <span class="brand-name">FAIRPLAY STUDIO</span>
       </div>
 
-      <nav class="nav-tabs" role="tablist" aria-label="Workspace views">
-        <button type="button" class="nav-tab" role="tab" id="tab-audit" aria-selected="true" aria-controls="view-audit" data-view="audit">Opponent Audit</button>
-        <button type="button" class="nav-tab" role="tab" id="tab-analyzer" aria-selected="false" aria-controls="view-analyzer" data-view="analyzer">Game Analyzer</button>
-        <button type="button" class="nav-tab" role="tab" id="tab-cheatmeter" aria-selected="false" aria-controls="view-cheatmeter" data-view="cheatmeter">Cheat Meter</button>
-        <button type="button" class="nav-tab" role="tab" id="tab-hallofshame" aria-selected="false" aria-controls="view-hallofshame" data-view="hallofshame">Hall of Shame</button>
-        <button type="button" class="nav-tab" role="tab" id="tab-showcase" aria-selected="false" aria-controls="view-showcase" data-view="showcase">Showcase</button>
+      <nav class="nav-tabs" id="navTabsTrack" role="tablist" aria-label="Workspace views">
+        <span class="nav-pill-slider" id="navPillSlider" aria-hidden="true"></span>
+        <button type="button" class="nav-tab" role="tab" id="tab-audit" aria-selected="true" aria-controls="view-audit" data-view="audit"><span class="nav-dot" aria-hidden="true"></span>Opponent Audit</button>
+        <button type="button" class="nav-tab" role="tab" id="tab-analyzer" aria-selected="false" aria-controls="view-analyzer" data-view="analyzer"><span class="nav-dot" aria-hidden="true"></span>Game Analyzer</button>
+        <button type="button" class="nav-tab" role="tab" id="tab-cheatmeter" aria-selected="false" aria-controls="view-cheatmeter" data-view="cheatmeter"><span class="nav-dot" aria-hidden="true"></span>Cheat Meter</button>
+        <button type="button" class="nav-tab" role="tab" id="tab-hallofshame" aria-selected="false" aria-controls="view-hallofshame" data-view="hallofshame"><span class="nav-dot" aria-hidden="true"></span>Hall of Shame</button>
+        <button type="button" class="nav-tab" role="tab" id="tab-showcase" aria-selected="false" aria-controls="view-showcase" data-view="showcase"><span class="nav-dot" aria-hidden="true"></span>Showcase</button>
       </nav>
 
       <div class="topbar-actions">
         <span class="mode-badge" id="runtimeBadge">Zero-Stockfish Ready</span>
-        <button type="button" class="icon-btn" id="themeToggle" aria-label="Switch to light theme" data-tip="Toggle theme" title="Toggle dark and light theme">
-          <svg id="themeIcon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <button type="button" class="icon-btn btn-magnetic" id="themeToggle" aria-label="Switch to light theme" data-tip="Toggle theme" title="Toggle dark and light theme">
+          <svg id="themeIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"/>
             <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l1.41 1.41"/>
           </svg>
@@ -602,131 +608,123 @@
     </section>
 
     <!-- VIEW 3: CHEAT METER -->
-    <section class="view-panel" id="view-cheatmeter" role="tabpanel" aria-labelledby="tab-cheatmeter">
-      <div class="cm-hero-header board-motif-hero">
-        <div class="board-coords" aria-hidden="true"><span>e4</span><span>d5</span></div>
-        <div class="cm-eyebrow mono">Forensic Integrity Monitor &middot; Chess.com &amp; Lichess</div>
-        <h1 class="cm-display-title">HOW COMMON IS <span class="cm-hl">CHEATING</span><br>IN ONLINE CHESS?</h1>
-        <p class="cm-hero-intro">Official platform moderation disclosures side by side with an independent community check sample. Every metric links to its published source.</p>
-      </div>
-
-      <div id="cmCommunityFeature"></div>
-      <div class="cm-companion-grid" id="cmCompanionGrid"></div>
-
-      <div class="cm-section-divider">
-        <span class="cm-section-kicker mono">Official Platform Evidence</span>
-        <span class="cm-divider-vignette" aria-hidden="true">
-          <svg width="16" height="20"><use href="#sprite-queen"/></svg>
-          <svg width="16" height="20"><use href="#sprite-rook"/></svg>
-        </span>
-      </div>
-      <div class="cm-official-ledger" id="cmOfficialLedger"></div>
-
-      <div class="panel cm-chart-panel">
-        <div class="panel-header">
-          <div>
-            <h2 class="panel-title">Chess.com 2026 Monthly Fair Play Closures</h2>
-            <p class="panel-sub">Published figures from Jan to Nov 2026. Oct and Nov surge highlighted in signal crimson. Hover or focus any bar for full breakdown.</p>
+    <section class="view-panel cm-editorial-view" id="view-cheatmeter" role="tabpanel" aria-labelledby="tab-cheatmeter">
+      <!-- ABOVE-THE-FOLD HERO (100vh) -->
+      <div class="cm-hero-stage" id="cmHero">
+        <div class="cm-hero-copy">
+          <div class="cm-hero-copy-main">
+            <div class="cm-eyebrow mono cm-stagger">FORENSIC INTEGRITY MONITOR &middot; CHESS.COM &amp; LICHESS</div>
+            <h1 class="cm-serif-hero cm-stagger">1 in 32<sup class="cm-hero-ast">*</sup></h1>
+            <p class="cm-hero-sub cm-stagger">Starting with a full 32-piece board, one piece won't finish fair.</p>
+            <div class="cm-hero-rule cm-stagger" aria-hidden="true"></div>
+            <p class="cm-hero-micro mono cm-stagger" id="cmHeroMicro">*Visual rounding of 1 in 38 fair play bans (2.6%, ~0.84 in 32). Full breakdown below.</p>
           </div>
-          <span class="badge badge-neutral">
-            <svg class="ui-icon" width="13" height="13" aria-hidden="true"><use href="#sprite-spike-flame"/></svg>
-            Official Blog Reports
-          </span>
+          <button type="button" class="cm-scroll-cue" id="cmScrollCue">
+            <span class="cm-scroll-arrow" aria-hidden="true">&darr;</span> Scroll for breakdown
+          </button>
         </div>
-        <div class="cm-chart-wrap">
-          <svg class="cm-chart-svg" id="cmMonthlyChartSvg" viewBox="0 0 860 280" role="img" aria-label="Chess.com 2026 monthly fair play closures bar chart"></svg>
-          <div class="cm-tooltip" id="cmMonthlyTooltip" aria-live="polite">
-            <span class="cm-tooltip-hint">
-              <svg class="ui-icon" width="14" height="14" aria-hidden="true"><use href="#sprite-keyboard-cue"/></svg>
-              Hover or Tab-focus any month bar to inspect closures, titled bans, reports, automation %, and refunded rating points.
-            </span>
-          </div>
+
+        <div class="cm-board-stage" id="cmBoardStage" aria-label="3D starting chess board with single crimson pawn on e3 representing 1 in 38 fair play bans">
+          <canvas class="cm-board-canvas" id="cmBoardCanvas"></canvas>
+          <svg class="cm-board-leader" id="cmBoardLeaderSvg" aria-hidden="true"></svg>
+          <span class="cm-board-callout mono" id="cmBoardCalloutLabel">1 IN 38 &middot; FAIR PLAY BAN</span>
         </div>
       </div>
 
-      <div class="cm-split-band">
-        <div class="panel" style="margin-bottom:0;">
-          <div class="panel-header">
+      <!-- BELOW-THE-FOLD EDITORIAL BREAKDOWN -->
+      <div class="cm-breakdown" id="cmBreakdown">
+        <!-- Band A: Split Fair Play vs Non-Fair-Play -->
+        <section class="cm-band cm-band-split" id="cmBandSplit" aria-label="Fair play vs non-fair-play breakdown"></section>
+
+        <!-- Band B: Official Platform Evidence Strip -->
+        <section class="cm-band cm-band-evidence" id="cmBandEvidence" aria-label="Official platform evidence">
+          <div class="cm-eyebrow mono">OFFICIAL PLATFORM EVIDENCE</div>
+          <div class="cm-evidence-grid" id="cmOfficialLedger"></div>
+        </section>
+
+        <!-- Band C: Chess.com 2026 Monthly Fair Play Closures -->
+        <section class="cm-band cm-band-monthly" id="cmBandMonthly" aria-label="Chess.com 2026 monthly fair play closures">
+          <div class="cm-band-head">
             <div>
-              <h2 class="panel-title">Community Ban Rate by Time Control</h2>
-              <p class="panel-sub" id="cmTcSub">Share of checked opponents later closed, with player sample counts per speed pool.</p>
+              <h2 class="cm-serif-title">Chess.com 2026 Monthly Fair Play Closures</h2>
+              <p class="cm-band-sub">Official platform disclosures from Jan to Nov 2026</p>
             </div>
-            <span class="badge badge-elevated" id="cmTcBadge">Independent, self-selected sample</span>
+            <a class="cm-glass-btn btn-magnetic" href="https://www.chess.com/blog/FairPlay" target="_blank" rel="noopener noreferrer">Official Blog Reports</a>
           </div>
-          <div class="cm-tc-rows" id="cmTcBars"></div>
-        </div>
 
-        <div class="panel" style="margin-bottom:0;">
-          <div class="panel-header">
+          <div class="cm-glass-chart-wrap" id="cmMonthlyChartWrap">
+            <div class="cm-avg-line" id="cmAvgLine" aria-hidden="true">
+              <span class="cm-avg-label mono" id="cmAvgLabel">Jan-Sep avg (~141k)</span>
+            </div>
+            <div class="cm-glass-bars" id="cmMonthlyBars" role="list" aria-label="Monthly closures Jan to Nov 2026"></div>
+          </div>
+
+          <div class="cm-monthly-detail" id="cmMonthlyTooltip" aria-live="polite"></div>
+
+          <div class="cm-band-foot mono">
+            Source: <a href="https://www.chess.com/blog/FairPlay" target="_blank" rel="noopener noreferrer">Chess.com Fair Play Reports</a> &middot; Every metric links to its published source
+          </div>
+        </section>
+
+        <!-- Band D: Time Controls + Detection Speed -->
+        <section class="cm-band cm-band-secondary" aria-label="Time control rates and detection speed">
+          <div class="cm-sec-col">
+            <div class="cm-eyebrow mono">COMMUNITY BAN RATE BY TIME CONTROL</div>
+            <p class="cm-band-sub" id="cmTcSub">Share of checked opponents later closed, with player sample counts per speed pool.</p>
+            <div class="cm-tc-editorial" id="cmTcBars"></div>
+          </div>
+
+          <div class="cm-sec-col cm-sec-col-right">
+            <div class="cm-eyebrow mono">DETECTION SPEED &amp; AUTOMATION</div>
+            <p class="cm-band-sub" id="cmSpeedSub">Chess.com Fair Play team operational benchmarks</p>
+            <div class="cm-speed-crosshair" id="cmSpeedStrip"></div>
+          </div>
+        </section>
+
+        <!-- Methodology Debrief Strip -->
+        <section class="cm-band cm-band-method" aria-label="Methodology debrief">
+          <div class="cm-band-head">
             <div>
-              <h2 class="panel-title">Detection Speed &amp; Automation</h2>
-              <p class="panel-sub" id="cmSpeedSub">Chess.com Fair Play team operational benchmarks</p>
+              <div class="cm-eyebrow mono">METHODOLOGY DEBRIEF</div>
+              <h2 class="cm-serif-title" style="margin-top:6px;">From Raw PGNs to Calibrated Risk Signals</h2>
+              <p class="cm-band-sub">How this repository combines Stockfish MultiPV=2 accuracy, clock pacing, and player-grouped CV.</p>
             </div>
-            <svg class="ui-icon" width="18" height="18" style="color:var(--text-muted);" aria-hidden="true"><use href="#sprite-clock-dial"/></svg>
+            <a class="cm-glass-btn btn-magnetic" href="https://github.com/TotoPalacios/chess-fraud-detection/blob/main/METHODOLOGY.md" target="_blank" rel="noopener noreferrer">Open METHODOLOGY.md</a>
           </div>
-          <div class="cm-speed-ledger" id="cmSpeedStrip"></div>
-        </div>
-      </div>
+          <ol class="cm-method-rail cm-method-editorial" aria-label="Detection pipeline stages">
+            <li class="cm-method-step">
+              <div class="cm-rail-head"><span class="cm-step-node mono">01</span><span class="cm-rail-line" aria-hidden="true"></span></div>
+              <strong>Fetch &amp; Calibrate</strong>
+              <span><code class="mono">00_build_baseline.py</code>: 6 Elo brackets (<code class="mono">under_1200</code> to <code class="mono">2400_plus</code>), <code class="mono">MultiPV=2</code>, 40,000 nodes.</span>
+            </li>
+            <li class="cm-method-step">
+              <div class="cm-rail-head"><span class="cm-step-node mono">02</span><span class="cm-rail-line" aria-hidden="true"></span></div>
+              <strong>Eval &amp; Filter</strong>
+              <span><code class="mono">02_extract_features.py</code>: skips <code class="mono">ply &lt;= 16</code>, decided (<code class="mono">|best_cp| &gt; 350</code>), and forced (<code class="mono">multipv_gap_cp &gt; 200</code>) moves.</span>
+            </li>
+            <li class="cm-method-step">
+              <div class="cm-rail-head"><span class="cm-step-node mono">03</span><span class="cm-rail-line" aria-hidden="true"></span></div>
+              <strong>Features</strong>
+              <span><code class="mono">03_risk_scoring.py</code>: <code class="mono">z_accuracy_wp</code>, <code class="mono">z_peak_wp</code>, <code class="mono">critical_top1_delta</code>, <code class="mono">z_time_cv</code>, <code class="mono">blunder_avoidance_z</code>.</span>
+            </li>
+            <li class="cm-method-step">
+              <div class="cm-rail-head"><span class="cm-step-node mono">04</span><span class="cm-rail-line" aria-hidden="true"></span></div>
+              <strong>Score &amp; Calibrate</strong>
+              <span><code class="mono">StratifiedGroupKFold(n_splits=5)</code> + <code class="mono">CalibratedClassifierCV(method="sigmoid")</code>.</span>
+            </li>
+            <li class="cm-method-step">
+              <div class="cm-rail-head"><span class="cm-step-node mono">05</span></div>
+              <strong>Self-Baseline Audit</strong>
+              <span><code class="mono">check_player.py</code>: <code class="mono">MIN_HISTORY_GAMES = 12</code>, Median/MAD scaling (<code class="mono">1.4826</code>), <code class="mono">temporal_status</code>.</span>
+            </li>
+          </ol>
+        </section>
 
-      <div class="panel" style="margin-top:20px;">
-        <div class="panel-header">
-          <div>
-            <h2 class="panel-title">Methodology Debrief</h2>
-            <p class="panel-sub">How this repository turns raw PGNs and clock data into calibrated risk signals</p>
-          </div>
-          <a class="btn btn-sm btn-ghost" href="https://github.com/TotoPalacios/chess-fraud-detection/blob/main/METHODOLOGY.md" target="_blank" rel="noopener noreferrer">
-            <svg class="ui-icon" width="14" height="14" aria-hidden="true"><use href="#sprite-book-method"/></svg>
-            Open METHODOLOGY.md
-          </a>
-        </div>
-        <ol class="cm-method-rail" aria-label="Detection pipeline stages">
-          <li class="cm-method-step">
-            <div class="cm-rail-head"><span class="cm-step-node mono">01</span><span class="cm-rail-line" aria-hidden="true"></span></div>
-            <strong>Fetch &amp; Calibrate</strong>
-            <span><code class="mono">00_build_baseline.py</code>: 3,460 games across 6 Elo brackets (<code class="mono">under_1200</code> to <code class="mono">2400_plus</code>), <code class="mono">MultiPV=2</code>, 40,000 nodes.</span>
-          </li>
-          <li class="cm-method-step">
-            <div class="cm-rail-head"><span class="cm-step-node mono">02</span><span class="cm-rail-line" aria-hidden="true"></span></div>
-            <strong>Eval &amp; Filter</strong>
-            <span><code class="mono">02_extract_features.py</code>: skips <code class="mono">ply &lt;= 16</code>, decided (<code class="mono">|best_cp| &gt; 350</code>), and forced (<code class="mono">multipv_gap_cp &gt; 200</code>) moves; computes <code class="mono">WP_loss</code>.</span>
-          </li>
-          <li class="cm-method-step">
-            <div class="cm-rail-head"><span class="cm-step-node mono">03</span><span class="cm-rail-line" aria-hidden="true"></span></div>
-            <strong>Features</strong>
-            <span><code class="mono">03_risk_scoring.py</code>: <code class="mono">z_accuracy_wp</code>, <code class="mono">z_peak_wp</code>, <code class="mono">critical_top1_delta</code>, <code class="mono">z_time_cv</code>, <code class="mono">z_fast_recapture</code>, <code class="mono">z_complexity_corr</code>, <code class="mono">blunder_avoidance_z</code>.</span>
-          </li>
-          <li class="cm-method-step">
-            <div class="cm-rail-head"><span class="cm-step-node mono">04</span><span class="cm-rail-line" aria-hidden="true"></span></div>
-            <strong>Score &amp; Calibrate</strong>
-            <span><code class="mono">StratifiedGroupKFold(n_splits=5)</code> + <code class="mono">CalibratedClassifierCV(method="sigmoid")</code> exported to <code class="mono">classifier.joblib</code> and <code class="mono">classifier_eval.json</code>.</span>
-          </li>
-          <li class="cm-method-step">
-            <div class="cm-rail-head"><span class="cm-step-node mono">05</span></div>
-            <strong>Self-Baseline Audit</strong>
-            <span><code class="mono">check_player.py</code>: <code class="mono">MIN_HISTORY_GAMES = 12</code>, <code class="mono">MIN_RECENT_GAMES = 6</code>, Median/MAD scaling (<code class="mono">1.4826</code>), <code class="mono">temporal_status</code>.</span>
-          </li>
-        </ol>
-        <div class="cm-mode-compare">
-          <div class="cm-mode-card">
-            <div class="cm-mode-head">
-              <svg class="ui-icon" width="15" height="15" aria-hidden="true"><use href="#sprite-shield-check"/></svg>
-              <span class="field-label" style="margin:0;">Browser Zero-Stockfish Mode</span>
-            </div>
-            <p>Runs static API ban audits, PGN parsing, and clock stats directly in the browser with no Stockfish binary or Python server required.</p>
-          </div>
-          <div class="cm-mode-card">
-            <div class="cm-mode-head">
-              <svg class="ui-icon" width="15" height="15" aria-hidden="true"><use href="#sprite-scan-radar"/></svg>
-              <span class="field-label" style="margin:0;">Desktop ML Pipeline</span>
-            </div>
-            <p>Runs parallel <code class="mono">MultiPV=2</code> Stockfish at 40,000 nodes, joins 6 Elo brackets in DuckDB, and outputs calibrated probabilities from <code class="mono">classifier.joblib</code>.</p>
-          </div>
-        </div>
-      </div>
-
-      <div class="panel cm-caveats-panel">
-        <div class="field-label">Caveats &amp; Interpretation Limits</div>
-        <ul class="cm-caveats" id="cmCaveats"></ul>
+        <!-- Caveats Footer -->
+        <section class="cm-band cm-band-caveats" aria-label="Caveats and interpretation limits">
+          <div class="cm-eyebrow mono">CAVEATS &amp; INTERPRETATION LIMITS</div>
+          <ul class="cm-caveats" id="cmCaveats"></ul>
+        </section>
       </div>
     </section>
 
@@ -853,6 +851,8 @@
   <script src="fairplay_data.js"></script>
   <script src="world_data.js"></script>
   <script src="world_map.js"></script>
+  <script src="three.min.js"></script>
+  <script src="hero_chessboard.js"></script>
   <script src="chess_audit.js"></script>
   <script src="app.js"></script>
 </body>

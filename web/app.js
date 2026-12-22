@@ -114,18 +114,80 @@
     document.startViewTransition(() => applyTheme(next));
   }
 
+  let heroBoardCtrl = null;
+  let cmRevealObserver = null;
+
+  function ensureHeroBoard() {
+    if (heroBoardCtrl || !window.FairPlayHeroBoard) return heroBoardCtrl;
+    const container = el("cmBoardStage");
+    const canvas = el("cmBoardCanvas");
+    if (!container || !canvas) return null;
+    heroBoardCtrl = window.FairPlayHeroBoard.create({
+      container,
+      canvas,
+      leaderSvg: el("cmBoardLeaderSvg"),
+      calloutLabel: el("cmBoardCalloutLabel")
+    });
+    return heroBoardCtrl;
+  }
+
+  function updateNavPillSlider(immediate) {
+    const track = el("navTabsTrack");
+    const slider = el("navPillSlider");
+    if (!track || !slider) return;
+    const activeBtn = track.querySelector('.nav-tab[aria-selected="true"]');
+    if (!activeBtn) return;
+    const trackRect = track.getBoundingClientRect();
+    const btnRect = activeBtn.getBoundingClientRect();
+    const x = btnRect.left - trackRect.left - 5;
+    if (immediate) {
+      slider.style.transition = "none";
+      slider.style.width = `${Math.round(btnRect.width)}px`;
+      slider.style.transform = `translateX(${Math.round(x)}px)`;
+      void slider.offsetWidth;
+      slider.style.transition = "";
+    } else {
+      slider.style.width = `${Math.round(btnRect.width)}px`;
+      slider.style.transform = `translateX(${Math.round(x)}px)`;
+    }
+  }
+
+  function bindMagneticButtons() {
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) return;
+    document.querySelectorAll(".btn-magnetic").forEach((btn) => {
+      if (btn.dataset.magBound) return;
+      btn.dataset.magBound = "1";
+      btn.addEventListener("pointermove", (e) => {
+        const r = btn.getBoundingClientRect();
+        const dx = ((e.clientX - (r.left + r.width / 2)) / (r.width / 2)) * 4;
+        const dy = ((e.clientY - (r.top + r.height / 2)) / (r.height / 2)) * 4;
+        btn.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
+      });
+      btn.addEventListener("pointerleave", () => {
+        btn.style.transform = "";
+      });
+    });
+  }
+
   function switchView(view, updateHash = true) {
     const allowed = new Set(["audit", "analyzer", "cheatmeter", "hallofshame", "showcase"]);
     const target = allowed.has(view) ? view : "audit";
     state.view = target;
+    document.body.classList.toggle("is-cheatmeter-view", target === "cheatmeter");
     document.querySelectorAll(".nav-tab").forEach((btn) => {
       btn.setAttribute("aria-selected", btn.dataset.view === target ? "true" : "false");
     });
     document.querySelectorAll(".view-panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === `view-${target}`);
     });
+    requestAnimationFrame(() => updateNavPillSlider(false));
+
+    const board = target === "cheatmeter" ? ensureHeroBoard() : heroBoardCtrl;
+    if (board) board.setActive(target === "cheatmeter");
+
     if (target === "cheatmeter") {
-      animateCheatMeterDonut();
+      setupCheatMeterScrollReveals();
     }
     if (target === "hallofshame" && state.hosGlobe) {
       requestAnimationFrame(() => {
@@ -1315,6 +1377,42 @@
     arc.setAttribute("stroke-dashoffset", targetOffset);
   }
 
+  function setupCheatMeterScrollReveals() {
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const chartWrap = el("cmMonthlyChartWrap");
+    if (reduced || typeof IntersectionObserver !== "function") {
+      animateCheatMeterDonut();
+      if (chartWrap) chartWrap.classList.add("is-revealed");
+      return;
+    }
+    if (cmRevealObserver) cmRevealObserver.disconnect();
+    const arc = el("cmDonutArc");
+    if (arc && !arc.dataset.revealed) {
+      const circ = arc.getAttribute("data-circ");
+      if (circ) arc.setAttribute("stroke-dashoffset", circ);
+    }
+    cmRevealObserver = new IntersectionObserver((entries) => {
+      entries.forEach((en) => {
+        if (!en.isIntersecting) return;
+        if (en.target.id === "cmBandSplit") {
+          const a = el("cmDonutArc");
+          if (a && !a.dataset.revealed) {
+            a.dataset.revealed = "1";
+            animateCheatMeterDonut();
+          }
+          cmRevealObserver.unobserve(en.target);
+        } else if (en.target.id === "cmMonthlyChartWrap") {
+          en.target.classList.add("is-revealed");
+          cmRevealObserver.unobserve(en.target);
+        }
+      });
+    }, { threshold: 0.22 });
+
+    const splitBand = el("cmBandSplit");
+    if (splitBand) cmRevealObserver.observe(splitBand);
+    if (chartWrap) cmRevealObserver.observe(chartWrap);
+  }
+
   function formatMonthlyTooltip(m) {
     const val = (v) => (v === null || v === undefined ? "Not published" : String(v));
     const titledTxt = m.titled === null || m.titled === undefined
@@ -1322,14 +1420,13 @@
       : (m.titledDetail ? `${m.titled} (${m.titledDetail})` : String(m.titled));
     const autoTxt = m.automatedPct === null || m.automatedPct === undefined ? "Not published" : `${m.automatedPct}%`;
     const refTxt = m.refundedPts === null || m.refundedPts === undefined ? "Not published" : Number(m.refundedPts).toLocaleString("en-US");
+    const link = m.url ? `<a href="${escapeHtml(m.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(m.label)}${m.approx ? " (approx)" : ""}</a>` : `${escapeHtml(m.label)}${m.approx ? " (approx)" : ""}`;
     return `
-      <div class="cm-tooltip-grid">
-        <div><div class="cm-tooltip-label">${escapeHtml(m.month)} 2026 Closures</div><div class="cm-tooltip-val">${escapeHtml(m.label)}${m.approx ? " (approx)" : ""}</div></div>
-        <div><div class="cm-tooltip-label">Titled Closed</div><div class="cm-tooltip-val">${escapeHtml(titledTxt)}</div></div>
-        <div><div class="cm-tooltip-label">Reports Created</div><div class="cm-tooltip-val">${escapeHtml(val(m.reports))}</div></div>
-        <div><div class="cm-tooltip-label">Automated %</div><div class="cm-tooltip-val">${escapeHtml(autoTxt)}</div></div>
-        <div><div class="cm-tooltip-label">Rating Points Refunded</div><div class="cm-tooltip-val">${escapeHtml(refTxt)}</div></div>
-      </div>
+      <div><div class="cm-detail-label">${escapeHtml(m.month)} 2026 Closures</div><div class="cm-detail-val">${link}</div></div>
+      <div><div class="cm-detail-label">Titled Closed</div><div class="cm-detail-val">${escapeHtml(titledTxt)}</div></div>
+      <div><div class="cm-detail-label">Reports Created</div><div class="cm-detail-val">${escapeHtml(val(m.reports))}</div></div>
+      <div><div class="cm-detail-label">Automated %</div><div class="cm-detail-val">${escapeHtml(autoTxt)}</div></div>
+      <div><div class="cm-detail-label">Rating Points Refunded</div><div class="cm-detail-val">${escapeHtml(refTxt)}</div></div>
     `;
   }
 
@@ -1342,174 +1439,207 @@
     const denomFp = cb.ratioDenominator || 38;
     const denomOther = cb.otherClosureDenominator || 39;
 
-    // 1. Hero Feature Card: 1 IN 38 + 38-pawn pictogram grid
-    el("cmCommunityFeature").innerHTML = `
-      <article class="cm-feature-card">
-        <div class="cm-feature-top">
-          <span class="cm-kicker">FOR THE AVERAGE PLAYER</span>
-          <span class="badge badge-elevated">${escapeHtml(cb.label)}</span>
-        </div>
-        <div class="cm-ratio-hero"><span class="cm-one">1</span> IN ${denomFp}</div>
-        <p class="cm-feature-desc">opponents was later banned for fair play violations</p>
-        ${renderPawnGrid(denomFp, 23, "cm-pawn-signal", "cols-19", `1 in ${denomFp} opponents later banned for fair play violations`)}
-        <div class="cm-footnote">
-          <span>${cb.avgPct}% of opponents &middot; average across ${cb.players.toLocaleString("en-US")} players</span>
-          <span>Updated ${escapeHtml(cb.updated)}</span>
-        </div>
-      </article>
-    `;
+    const microEl = el("cmHeroMicro");
+    if (microEl) {
+      const scaled = ((32 / denomFp)).toFixed(2);
+      microEl.textContent = `*Visual rounding of 1 in ${denomFp} fair play bans (${cb.avgPct}%, ~${scaled} in 32). Full breakdown below.`;
+    }
+    const calloutEl = el("cmBoardCalloutLabel");
+    if (calloutEl) {
+      calloutEl.textContent = `1 IN ${denomFp} \u00B7 FAIR PLAY BAN`;
+    }
 
-    // 2. Two-column Companion Row: 95% Glowing Donut Gauge | 1 IN 39 White-Pawn Card
-    const r = 58;
+    // Band A: 60% / 40% Split Fair Play vs Non-Fair-Play
+    const r = 48;
     const circ = 2 * Math.PI * r;
     const pct = Math.max(0, Math.min(100, Number(cb.playersFacedBannedPct) || 0));
     const offset = circ - (pct / 100) * circ;
-    el("cmCompanionGrid").innerHTML = `
-      <article class="cm-companion-card">
-        <span class="cm-kicker">EXPOSURE RATE</span>
-        <div class="cm-donut-layout">
-          <svg class="cm-donut-svg" viewBox="0 0 152 152" role="img" aria-label="${pct}% of players faced at least one opponent later banned for fair play violations">
-            <circle cx="76" cy="76" r="${r}" fill="none" stroke="var(--bg-subtle)" stroke-width="11"/>
-            <circle id="cmDonutArc" class="cm-donut-arc" cx="76" cy="76" r="${r}" fill="none" stroke-width="11"
-              stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
-              data-circ="${circ.toFixed(1)}" data-target-offset="${offset.toFixed(1)}"
-              transform="rotate(-90 76 76)"/>
-            <text x="76" y="88" text-anchor="middle" fill="var(--text)" font-family="var(--font-display)" font-size="44" font-weight="800">${pct}%</text>
-          </svg>
-          <div class="cm-donut-copy">
-            <div class="cm-donut-title">of players faced at least one opponent later banned for fair play violations</div>
-            <div class="cm-footnote"><span>Measured across ${cb.players.toLocaleString("en-US")} checked player histories.</span></div>
+    el("cmBandSplit").innerHTML = `
+      <div class="cm-split-left">
+        <div>
+          <div class="cm-eyebrow mono">01 &middot; FAIR PLAY VIOLATIONS</div>
+          <div class="cm-split-left-inner">
+            <div class="cm-stat-block">
+              <div class="cm-serif-ratio"><span class="cm-ratio-one">1</span> in ${denomFp}</div>
+              <p class="cm-stat-caption">opponents later banned for fair play violations</p>
+              <div class="cm-stat-meta">${cb.avgPct}% of opponents &middot; average across ${cb.players.toLocaleString("en-US")} players</div>
+            </div>
+            <div class="cm-ring-block">
+              <svg class="cm-ring-svg" viewBox="0 0 114 114" role="img" aria-label="${pct}% of players faced at least one opponent later banned for fair play violations">
+                <circle class="cm-ring-track" cx="57" cy="57" r="${r}"/>
+                <circle id="cmDonutArc" class="cm-ring-arc" cx="57" cy="57" r="${r}"
+                  stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
+                  data-circ="${circ.toFixed(1)}" data-target-offset="${offset.toFixed(1)}"
+                  transform="rotate(-90 57 57)"/>
+              </svg>
+              <div class="cm-ring-copy">
+                <div class="cm-serif-pct">${pct}%</div>
+                <p class="cm-ring-desc">of players faced at least one opponent later banned for fair play violations</p>
+                <div class="cm-stat-meta">${cb.players.toLocaleString("en-US")} checked player histories</div>
+              </div>
+            </div>
           </div>
         </div>
-        <div class="cm-footnote">
-          <span>${cb.label}</span>
-          <span>Updated ${escapeHtml(cb.updated)}</span>
-        </div>
-      </article>
+        <div class="cm-split-foot">${escapeHtml(cb.label)} &middot; Updated ${escapeHtml(cb.updated)}</div>
+      </div>
 
-      <article class="cm-companion-card">
-        <div class="cm-feature-top" style="margin-bottom:0;">
-          <span class="cm-kicker">NON-FAIR-PLAY CLOSURES</span>
-          <span class="badge badge-neutral">Other Reasons</span>
+      <div class="cm-split-right">
+        <div class="cm-eyebrow mono">02 &middot; NON-FAIR-PLAY CLOSURES</div>
+        <div class="cm-stat-block" style="margin-top:22px;">
+          <div class="cm-serif-ratio">1 in ${denomOther}</div>
+          <p class="cm-stat-caption">opponents had their account closed for another reason</p>
+          <div class="cm-stat-meta">${cb.checks.toLocaleString("en-US")} checks &middot; ${escapeHtml(cb.gamesLabel)} games &middot; ${escapeHtml(cb.opponentsLabel)} opponents</div>
         </div>
-        <div>
-          <div class="cm-ratio-sub"><span class="cm-one-white">1</span> IN ${denomOther}</div>
-          <p class="cm-feature-desc" style="margin-bottom:14px;font-size:0.96rem;">opponents had their account closed for another reason</p>
-          ${renderPawnGrid(denomOther, 17, "cm-pawn-white", "cols-13", `1 in ${denomOther} opponents closed for another reason`)}
-        </div>
-        <div class="cm-footnote">
-          <span>Based on ${cb.checks.toLocaleString("en-US")} checks &middot; ${escapeHtml(cb.gamesLabel)} games &middot; ${escapeHtml(cb.opponentsLabel)} opponents</span>
-        </div>
-      </article>
+      </div>
     `;
 
-    // 3. Official Platform Evidence Band (3-column hairline-divided ledger)
+    // Band B: Official Platform Evidence (3-column hairline strip)
     const officialCells = [
       {
-        label: "Chess.com Active Closure Rate",
         val: k.chesscom_active_closure_rate.value,
-        cls: "accent",
-        sub: `${k.chesscom_active_closure_rate.period} vs ${k.chesscom_active_closure_rate.previousValue} (${k.chesscom_active_closure_rate.previousPeriod}). ${k.chesscom_active_closure_rate.note}.`,
+        hasAccentBar: false,
+        desc: `Chess.com active closure rate, ${k.chesscom_active_closure_rate.period} (vs ${k.chesscom_active_closure_rate.previousValue} ${k.chesscom_active_closure_rate.previousPeriod})`,
         src: k.chesscom_active_closure_rate.source
       },
       {
-        label: `Chess.com ${k.chesscom_latest_month.month} Closures`,
         val: k.chesscom_latest_month.closures.toLocaleString("en-US"),
-        cls: "signal",
-        sub: `${k.chesscom_latest_month.titled} titled, ${k.chesscom_latest_month.automatedPct}% automated, ${k.chesscom_latest_month.ratingPointsRefunded.toLocaleString("en-US")} pts refunded.`,
+        hasAccentBar: true,
+        desc: `Chess.com ${k.chesscom_latest_month.month} closures \u00B7 ${k.chesscom_latest_month.titled} titled \u00B7 ${k.chesscom_latest_month.automatedPct}% automated \u00B7 ${k.chesscom_latest_month.ratingPointsRefunded.toLocaleString("en-US")} pts refunded`,
         src: k.chesscom_latest_month.source
       },
       {
-        label: "Lichess 2025 Fair-Play Actions",
         val: k.lichess_2025.moderationActions.toLocaleString("en-US"),
-        cls: "",
-        sub: "Unsplit fair-play moderation actions (sandbagging, boosting, and other fair-play violations).",
+        hasAccentBar: false,
+        desc: "Lichess 2025 fair-play actions (unsplit moderation total)",
         src: k.lichess_2025.source
       }
     ];
 
     el("cmOfficialLedger").innerHTML = officialCells.map((c) => `
-      <div class="cm-ledger-cell">
-        <div class="kpi-label">${escapeHtml(c.label)}</div>
-        <div class="cm-ledger-val ${c.cls}">${escapeHtml(c.val)}</div>
-        <div class="kpi-sub">${escapeHtml(c.sub)}</div>
-        <div class="cm-kpi-source">
-          <a href="${escapeHtml(c.src.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.src.label)}</a>
-          <span>${escapeHtml(c.src.date)}</span>
+      <div class="cm-evidence-col">
+        ${c.hasAccentBar ? '<div class="cm-evidence-accent-bar" aria-hidden="true"></div>' : ""}
+        <div class="cm-evidence-num">${escapeHtml(c.val)}</div>
+        <div class="cm-evidence-desc">${escapeHtml(c.desc)}</div>
+        <div class="cm-evidence-src">
+          <a href="${escapeHtml(c.src.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.src.label)}</a> &middot; ${escapeHtml(c.src.date)}
         </div>
       </div>
     `).join("");
 
-    // Chart 1: Inline SVG Monthly Closures (Jan-Nov 2026)
+    // Band C: Chess.com 2026 Monthly Glass Bar Chart (Default Selected: Nov 2026)
     const monthly = fp.chesscomMonthly2026 || [];
     const maxVal = Math.max(...monthly.map((m) => m.closures), 1);
-    const niceMax = Math.ceil(maxVal / 100000) * 100000;
-    const W = 860, H = 280, padL = 56, padR = 18, padT = 26, padB = 38;
-    const plotW = W - padL - padR;
-    const plotH = H - padT - padB;
-    const step = plotW / Math.max(1, monthly.length);
-    const barW = Math.min(48, step * 0.64);
-    const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => Math.round(niceMax * f));
+    const janSep = monthly.slice(0, 9);
+    const avgJanSep = janSep.length ? janSep.reduce((s, m) => s + m.closures, 0) / janSep.length : 0;
+    const avgPctFromBottom = Math.min(88, Math.max(10, (avgJanSep / maxVal) * 78));
+    const avgLine = el("cmAvgLine");
+    const avgLabel = el("cmAvgLabel");
+    if (avgLine) {
+      avgLine.style.bottom = `${(avgPctFromBottom / 100) * 230 + 36}px`;
+    }
+    if (avgLabel) {
+      avgLabel.textContent = `Jan-Sep avg (~${Math.round(avgJanSep / 1000)}k)`;
+    }
 
-    let svgOut = "";
-    ticks.forEach((t) => {
-      const y = padT + plotH - (t / niceMax) * plotH;
-      const lbl = t === 0 ? "0" : `${Math.round(t / 1000)}k`;
-      svgOut += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="${t === 0 ? "none" : "3 3"}"/>`;
-      svgOut += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--text-muted)" font-size="11" font-family="var(--font-mono)">${lbl}</text>`;
-    });
-
-    monthly.forEach((m, i) => {
-      const ratio = m.closures / niceMax;
-      const h = Math.max(2, ratio * plotH);
-      const x = padL + i * step + (step - barW) / 2;
-      const y = padT + plotH - h;
-      const isSpike = m.month === "Oct" || m.month === "Nov";
-      const fill = isSpike ? "var(--signal)" : "var(--accent)";
+    const defaultIdx = Math.max(0, monthly.length - 1); // Nov 2026
+    const barsEl = el("cmMonthlyBars");
+    barsEl.innerHTML = monthly.map((m, i) => {
+      const hPx = Math.max(18, Math.round((m.closures / maxVal) * 182));
+      const isSurge = m.month === "Oct" || m.month === "Nov";
       const shortLbl = m.approx ? `~${Math.round(m.closures / 1000)}k` : `${Math.round(m.closures / 1000)}k`;
-      svgOut += `<rect class="cm-bar${isSpike ? " cm-bar-spike" : ""}" data-cm-idx="${i}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${fill}" tabindex="0" role="button" aria-label="${escapeHtml(m.month)} 2026: ${escapeHtml(m.label)} closures"/>`;
-      svgOut += `<text x="${(x + barW / 2).toFixed(1)}" y="${(y - 6).toFixed(1)}" text-anchor="middle" fill="var(--text-secondary)" font-size="10" font-family="var(--font-mono)">${escapeHtml(shortLbl)}</text>`;
-      svgOut += `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 14}" text-anchor="middle" fill="var(--text-muted)" font-size="11" font-family="var(--font-sans)">${escapeHtml(m.month)}</text>`;
-    });
-
-    const chartSvg = el("cmMonthlyChartSvg");
-    chartSvg.innerHTML = svgOut;
-    const tooltip = el("cmMonthlyTooltip");
-    chartSvg.querySelectorAll("[data-cm-idx]").forEach((bar) => {
-      const show = () => {
-        const m = monthly[Number(bar.dataset.cmIdx)];
-        if (m) tooltip.innerHTML = formatMonthlyTooltip(m);
-      };
-      bar.addEventListener("mouseenter", show);
-      bar.addEventListener("focus", show);
-    });
-
-    // Chart 2: Horizontal HTML/CSS Time-Control Bars
-    const tc = fp.timeControlRates;
-    el("cmTcBadge").textContent = tc.label;
-    el("cmTcSub").innerHTML = `Share of checked opponents later closed (updated ${escapeHtml(tc.updated)}). <a href="${escapeHtml(tc.source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(tc.source.label)}</a>`;
-    const maxRate = Math.max(...tc.rates.map((r) => r.ratePct), 1);
-    el("cmTcBars").innerHTML = tc.rates.map((r) => {
-      const pctBar = (r.ratePct / maxRate) * 100;
+      const delayMs = i * 38;
       return `
-        <div class="cm-tc-row">
-          <span class="cm-tc-label">${escapeHtml(r.speed)}</span>
-          <div class="cm-tc-track" role="img" aria-label="${escapeHtml(r.speed)}: ${r.ratePct}% across ${r.players} players">
-            <div class="cm-tc-fill" style="width:${pctBar.toFixed(1)}%"></div>
+        <button type="button" class="cm-gbar-col${isSurge ? " is-surge" : ""}${i === defaultIdx ? " is-active" : ""}" data-cm-idx="${i}" role="listitem" aria-label="${escapeHtml(m.month)} 2026: ${escapeHtml(m.label)} closures">
+          <span class="cm-gbar-val">${escapeHtml(shortLbl)}</span>
+          <span class="cm-gbar-fill" style="height:${hPx}px;transition-delay:${delayMs}ms;"></span>
+        </button>
+      `;
+    }).join("");
+
+    // Month labels row below baseline
+    let monthsRow = el("cmMonthlyLabelsRow");
+    if (!monthsRow) {
+      monthsRow = document.createElement("div");
+      monthsRow.id = "cmMonthlyLabelsRow";
+      monthsRow.className = "cm-gbar-months";
+      barsEl.insertAdjacentElement("afterend", monthsRow);
+    }
+    monthsRow.innerHTML = monthly.map((m, i) =>
+      `<span class="cm-gbar-month${i === defaultIdx ? " is-active" : ""}" data-cm-mlbl="${i}">${escapeHtml(m.month)}</span>`
+    ).join("");
+
+    const tooltip = el("cmMonthlyTooltip");
+    let pinnedIdx = defaultIdx;
+
+    function selectMonth(idx, isHover) {
+      const m = monthly[idx];
+      if (!m) return;
+      barsEl.classList.toggle("has-hover", Boolean(isHover));
+      barsEl.querySelectorAll(".cm-gbar-col").forEach((b) => {
+        b.classList.toggle("is-active", Number(b.dataset.cmIdx) === idx);
+      });
+      monthsRow.querySelectorAll(".cm-gbar-month").forEach((sp) => {
+        sp.classList.toggle("is-active", Number(sp.dataset.cmMlbl) === idx);
+      });
+      tooltip.innerHTML = formatMonthlyTooltip(m);
+    }
+
+    selectMonth(defaultIdx, false);
+
+    barsEl.querySelectorAll(".cm-gbar-col").forEach((btn) => {
+      const idx = Number(btn.dataset.cmIdx);
+      btn.addEventListener("mouseenter", () => selectMonth(idx, true));
+      btn.addEventListener("focus", () => selectMonth(idx, true));
+      btn.addEventListener("click", () => {
+        pinnedIdx = idx;
+        selectMonth(idx, false);
+      });
+    });
+    barsEl.addEventListener("mouseleave", () => selectMonth(pinnedIdx, false));
+
+    // Band D Left: Community Ban Rate by Time Control (3px hairline tracks, slate -> crimson on outliers)
+    const tc = fp.timeControlRates;
+    el("cmTcSub").textContent = `Share of checked opponents later closed (${tc.label.toLowerCase()}, updated ${tc.updated}).`;
+    const maxRate = Math.max(...tc.rates.map((item) => item.ratePct), 1);
+    const minRate = Math.min(...tc.rates.map((item) => item.ratePct), 0);
+    el("cmTcBars").innerHTML = tc.rates.map((item, idx) => {
+      const pctBar = (item.ratePct / maxRate) * 100;
+      const tNorm = maxRate > minRate ? (item.ratePct - minRate) / (maxRate - minRate) : 0;
+      const isOutlier = idx < 2 || tNorm >= 0.72;
+      const fillBg = isOutlier
+        ? "var(--signal)"
+        : (tNorm >= 0.35 ? "rgba(220, 38, 38, 0.48)" : "rgba(163, 163, 158, 0.45)");
+      return `
+        <div class="cm-tc-ed-row">
+          <span class="cm-tc-ed-name">${escapeHtml(item.speed)}</span>
+          <div class="cm-tc-ed-track" role="img" aria-label="${escapeHtml(item.speed)}: ${item.ratePct}% across ${item.players} players">
+            <div class="cm-tc-ed-fill" style="width:${pctBar.toFixed(1)}%;background:${fillBg};"></div>
           </div>
-          <span class="cm-tc-meta">${r.ratePct.toFixed(1)}% (${r.players.toLocaleString("en-US")})</span>
+          <span class="cm-tc-ed-meta">${item.ratePct.toFixed(1)}% (${item.players.toLocaleString("en-US")})</span>
         </div>
       `;
     }).join("");
 
-    // Detection Speed Ledger
+    // Band D Right: 2x2 Borderless Crosshair KPI Grid for Detection Speed
     const ds = fp.detectionSpeed;
     el("cmSpeedSub").innerHTML = `Source: <a href="${escapeHtml(ds.source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(ds.source.label)}</a> (${escapeHtml(ds.source.date)})`;
     el("cmSpeedStrip").innerHTML = `
-      <div class="cm-speed-row"><span>${escapeHtml(ds.teamSize)}</span><span class="cm-speed-num">30</span></div>
-      <div class="cm-speed-row"><span>${escapeHtml(ds.newAccountShare)}</span><span class="cm-speed-num">~40%</span></div>
-      <div class="cm-speed-row"><span>Median games before closure (${escapeHtml(ds.medianGamesNote)})</span><span class="cm-speed-num">${ds.medianGamesBeforeClosure}</span></div>
-      <div class="cm-speed-row"><span>Automated in Jul 2025 (${escapeHtml(ds.automatedPctNote)})</span><span class="cm-speed-num">${ds.automatedPctJuly2025}% &rarr; 98%</span></div>
+      <div class="cm-speed-cell">
+        <div class="cm-speed-serif">30</div>
+        <div class="cm-speed-desc">${escapeHtml(ds.teamSize)}</div>
+      </div>
+      <div class="cm-speed-cell">
+        <div class="cm-speed-serif is-signal">~40%</div>
+        <div class="cm-speed-desc">${escapeHtml(ds.newAccountShare)}</div>
+      </div>
+      <div class="cm-speed-cell">
+        <div class="cm-speed-serif">${ds.medianGamesBeforeClosure}</div>
+        <div class="cm-speed-desc">Median games before closure (${escapeHtml(ds.medianGamesNote)})</div>
+      </div>
+      <div class="cm-speed-cell">
+        <div class="cm-speed-serif">${ds.automatedPctJuly2025}% &rarr; 98%</div>
+        <div class="cm-speed-desc">Automated in Jul 2025 (${escapeHtml(ds.automatedPctNote)})</div>
+      </div>
     `;
 
     // Caveats Footer
@@ -2273,6 +2403,22 @@
       scheduleHosScrollSync();
     }, { passive: true });
 
+    const scrollCue = el("cmScrollCue");
+    if (scrollCue) {
+      scrollCue.addEventListener("click", () => {
+        const target = el("cmBreakdown");
+        if (!target) return;
+        const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        target.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "start" });
+      });
+    }
+
+    window.addEventListener("resize", () => updateNavPillSlider(true), { passive: true });
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => updateNavPillSlider(true));
+    }
+    bindMagneticButtons();
+
     refreshCacheStats();
     renderRecentScans();
     renderCheatMeter();
@@ -2285,6 +2431,8 @@
     const initHash = String(location.hash || "").replace(/^#/, "").toLowerCase();
     if (initHash && ["audit", "analyzer", "cheatmeter", "hallofshame", "showcase"].includes(initHash)) {
       switchView(initHash, false);
+    } else {
+      requestAnimationFrame(() => updateNavPillSlider(true));
     }
     detectCapabilities();
   }
